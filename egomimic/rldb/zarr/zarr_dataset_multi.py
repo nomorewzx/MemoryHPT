@@ -1144,6 +1144,62 @@ class ZarrDataset(torch.utils.data.Dataset):
 
         return data
 
+    @staticmethod
+    def _left_pad_sequence(
+        value: np.ndarray,
+        horizon: int,
+        *,
+        pad_mode: str,
+        item_shape: tuple[int, ...],
+        dtype: np.dtype,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Left-pad a causal history window and return its validity mask."""
+        value = np.asarray(value)
+        valid_length = int(value.shape[0])
+        if valid_length > horizon:
+            value = value[-horizon:]
+            valid_length = horizon
+
+        pad_length = horizon - valid_length
+        valid_mask = np.concatenate(
+            [
+                np.zeros(pad_length, dtype=np.bool_),
+                np.ones(valid_length, dtype=np.bool_),
+            ]
+        )
+        if pad_length == 0:
+            return value, valid_mask
+
+        if pad_mode == "repeat_first" and valid_length > 0:
+            padding = np.repeat(value[:1], pad_length, axis=0)
+        elif pad_mode == "zeros":
+            padding = np.zeros((pad_length, *item_shape), dtype=dtype)
+        else:
+            raise ValueError(
+                f"Unsupported history pad_mode '{pad_mode}'. "
+                "Expected 'repeat_first' or 'zeros'."
+            )
+        return np.concatenate([padding, value], axis=0), valid_mask
+
+    @staticmethod
+    def _decode_jpeg(jpeg_bytes) -> np.ndarray:
+        if isinstance(jpeg_bytes, np.void):
+            jpeg_bytes = jpeg_bytes.item()
+        if isinstance(jpeg_bytes, memoryview):
+            jpeg_bytes = jpeg_bytes.tobytes()
+        if isinstance(jpeg_bytes, bytearray):
+            jpeg_bytes = bytes(jpeg_bytes)
+        if simplejpeg is not None:
+            return simplejpeg.decode_jpeg(jpeg_bytes, colorspace="RGB")
+
+        decoded_bgr = cv2.imdecode(
+            np.frombuffer(jpeg_bytes, dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        if decoded_bgr is None:
+            raise ValueError("cv2.imdecode returned None")
+        return cv2.cvtColor(decoded_bgr, cv2.COLOR_BGR2RGB)
+
     def __getitem__(
         self,
         idx: int,
@@ -1156,40 +1212,70 @@ class ZarrDataset(torch.utils.data.Dataset):
         """
         data = {}
         for k in self.key_map:
-            zarr_key = self.key_map[k]["zarr_key"]
-            key_type = self.key_map[k].get("key_type", None)
-            horizon = self.key_map[k].get("horizon", None)
+            key_spec = self.key_map[k]
+            zarr_key = key_spec["zarr_key"]
+            key_type = key_spec.get("key_type", None)
+            horizon = key_spec.get("horizon", None)
+            past_horizon = key_spec.get("past_horizon", None)
 
             if key_type == "annotation_keys":
                 data[k] = self._annotation_text_for_frame(idx)
                 continue
 
-            if horizon is not None:
+            if horizon is not None and past_horizon is not None:
+                raise ValueError(
+                    f"Key '{k}' cannot define both horizon and past_horizon"
+                )
+
+            if past_horizon is not None:
+                offset = int(key_spec.get("offset", 0))
+                requested_end = idx + offset + 1
+                end_idx = max(0, min(requested_end, self.total_frames))
+                start_idx = max(0, end_idx - int(past_horizon))
+                read_interval = (start_idx, end_idx)
+            elif horizon is not None:
                 end_idx = min(idx + horizon, self.total_frames)
                 read_interval = (idx, end_idx)
             else:
                 read_interval = (idx, None)
             read_dict = {zarr_key: read_interval}
             raw_data = self.episode_reader.read(read_dict)
-            self._pad_sequences(raw_data, horizon)  # should be able to pad images
+            if past_horizon is not None:
+                zarr_array = self.episode_reader._store[zarr_key]
+                raw_data[zarr_key], valid_mask = self._left_pad_sequence(
+                    raw_data[zarr_key],
+                    int(past_horizon),
+                    pad_mode=key_spec.get("pad_mode", "repeat_first"),
+                    item_shape=tuple(zarr_array.shape[1:]),
+                    dtype=zarr_array.dtype,
+                )
+                mask_key = key_spec.get("mask_key")
+                if mask_key is not None:
+                    if mask_key in data and not np.array_equal(
+                        data[mask_key], valid_mask
+                    ):
+                        raise ValueError(
+                            f"History validity masks disagree for '{mask_key}'"
+                        )
+                    data[mask_key] = valid_mask
+            else:
+                self._pad_sequences(raw_data, horizon)
             data[k] = raw_data[zarr_key]
 
             # Decode JPEG-encoded image data and normalize to [0, 1]
             # print(f"Print the image_keys: {self._image_keys}")
             if zarr_key in self._image_keys:
-                jpeg_bytes = data[k]
                 # Decode JPEG bytes to numpy array (H, W, 3)
                 try:
-                    if simplejpeg is not None:
-                        decoded = simplejpeg.decode_jpeg(jpeg_bytes, colorspace="RGB")
-                    else:
-                        decoded_bgr = cv2.imdecode(
-                            np.frombuffer(jpeg_bytes, dtype=np.uint8),
-                            cv2.IMREAD_COLOR,
+                    if past_horizon is not None:
+                        decoded = np.stack(
+                            [self._decode_jpeg(value) for value in data[k]],
+                            axis=0,
                         )
-                        if decoded_bgr is None:
-                            raise ValueError("cv2.imdecode returned None")
-                        decoded = cv2.cvtColor(decoded_bgr, cv2.COLOR_BGR2RGB)
+                        data[k] = np.transpose(decoded, (0, 3, 1, 2)) / 255.0
+                    else:
+                        decoded = self._decode_jpeg(data[k])
+                        data[k] = np.transpose(decoded, (2, 0, 1)) / 255.0
                 except Exception:
                     origin = _fallback_origin if _fallback_origin is not None else idx
                     next_idx, attempts = get_fallback_idx(
@@ -1209,7 +1295,6 @@ class ZarrDataset(torch.utils.data.Dataset):
                         next_idx, _fallback_origin=origin, _attempts=attempts
                     )
                     return result
-                data[k] = np.transpose(decoded, (2, 0, 1)) / 255.0
             elif zarr_key in self._json_keys:
                 if isinstance(data[k], np.ndarray):
                     data[k] = [self._decode_json_entry(v) for v in data[k]]
@@ -1245,7 +1330,9 @@ class ZarrDataset(torch.utils.data.Dataset):
 
         for k, v in data.items():
             if isinstance(v, np.ndarray):
-                data[k] = torch.from_numpy(v).to(torch.float32)
+                data[k] = torch.from_numpy(v)
+                if data[k].dtype != torch.bool:
+                    data[k] = data[k].to(torch.float32)
 
         data["metadata.robot_name"] = get_embodiment_id(self.embodiment)
         data["embodiment"] = get_embodiment_id(self.embodiment)

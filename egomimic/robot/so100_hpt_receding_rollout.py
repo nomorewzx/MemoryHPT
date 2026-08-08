@@ -92,6 +92,8 @@ DEFAULT_QUERY_FREQUENCY = 30
 DEFAULT_RESAMPLED_ACTION_LEN = 45
 DEFAULT_TOP_RAW_IMAGE_KEY = "observations.images.front_img_1"
 DEFAULT_WRIST_RAW_IMAGE_KEY = "observations.images.front_img_2"
+JOINT_LOAD_RAW_KEY = "observations.state.joint_load"
+DEFAULT_WRIST_CAMERA_KEY = "wrist"
 RAW_CAMERA_KEY_BY_NAME = {
     "front_img_1": DEFAULT_TOP_RAW_IMAGE_KEY,
     "front_img_2": DEFAULT_WRIST_RAW_IMAGE_KEY,
@@ -288,6 +290,7 @@ class SO100HPTPolicy:
         action_horizon: int | None,
         bgr_to_rgb: bool,
         action_representation: str,
+        use_history_actions: bool = True,
     ):
         if action_representation not in ACTION_REPRESENTATIONS:
             raise ValueError(
@@ -360,9 +363,39 @@ class SO100HPTPolicy:
             if raw_key != self.raw_state_key
         )
         self.head = self.wrapper.model.nets["policy"].heads["so100_singlearm"]
+        self.policy_model = self.wrapper.model.nets["policy"]
         self.diffusion = bool(getattr(self.wrapper.model, "diffusion", False))
         self.head_action_horizon = getattr(self.head, "action_horizon", None)
         self.num_inference_steps = getattr(self.head, "num_inference_steps", None)
+        self.uses_temporal_history = bool(
+            getattr(self.policy_model, "temporal_memory_enabled", False)
+        )
+        temporal_memory = getattr(self.policy_model, "temporal_memory", None)
+        self.history_horizon = (
+            int(temporal_memory.history_horizon)
+            if self.uses_temporal_history
+            else 1
+        )
+        self.history_action_keys = list(
+            getattr(self.wrapper.model, "history_action_keys", {}).get(
+                self.embodiment_id, []
+            )
+        )
+        self.history_raw_action_keys = [
+            self.wrapper.model.data_schematic.keyname_to_zarr_key(
+                key, self.embodiment_id
+            )
+            for key in self.history_action_keys
+        ]
+        self.history_actions_enabled = bool(
+            self.uses_temporal_history and use_history_actions
+        )
+        self._observation_history: deque[dict[str, Any]] = deque(
+            maxlen=self.history_horizon
+        )
+        self._executed_action_history: deque[np.ndarray] = deque(
+            maxlen=self.history_horizon
+        )
 
         if action_horizon is None:
             if self.head_action_horizon is None:
@@ -395,6 +428,9 @@ class SO100HPTPolicy:
             f"requires_wrist_image={self.requires_wrist_image} "
             f"proprio_keys={self.expected_proprio_keys} "
             f"extra_raw_state_keys={self.extra_raw_state_keys}"
+            f" temporal_history={self.uses_temporal_history}"
+            f" history_horizon={self.history_horizon}"
+            f" history_actions_enabled={self.history_actions_enabled}"
         )
 
     def _autocast(self):
@@ -422,6 +458,216 @@ class SO100HPTPolicy:
 
     def expects_raw_state_key(self, raw_key: str) -> bool:
         return raw_key == self.raw_state_key or raw_key in self.extra_raw_state_keys
+
+    def reset_history(self) -> None:
+        self._observation_history.clear()
+        self._executed_action_history.clear()
+
+    def _camera_tensors(
+        self,
+        image: np.ndarray,
+        wrist_image: np.ndarray | None,
+    ) -> dict[str, torch.Tensor]:
+        camera_tensors_by_raw_key = {
+            DEFAULT_TOP_RAW_IMAGE_KEY: self._image_to_chw_float(image).unsqueeze(
+                0
+            )
+        }
+        if self.requires_wrist_image:
+            if wrist_image is None:
+                raise ValueError(
+                    f"Checkpoint expects {DEFAULT_WRIST_RAW_IMAGE_KEY!r}, "
+                    "but no wrist image was provided."
+                )
+            camera_tensors_by_raw_key[DEFAULT_WRIST_RAW_IMAGE_KEY] = (
+                self._image_to_chw_float(wrist_image).unsqueeze(0)
+            )
+        return {
+            camera_key: camera_tensors_by_raw_key[raw_key]
+            for camera_key, raw_key in self.expected_raw_camera_keys.items()
+        }
+
+    def record_observation(
+        self,
+        image: np.ndarray,
+        policy_state: np.ndarray,
+        extra_raw_states: dict[str, np.ndarray] | None = None,
+        *,
+        wrist_image: np.ndarray | None = None,
+        timestamp: float | None = None,
+    ) -> None:
+        """Encode one real observation and append it to the rollout cache."""
+        if not self.uses_temporal_history:
+            return
+        if self.unsupported_raw_camera_keys:
+            raise ValueError(
+                "Checkpoint expects camera keys not wired by this rollout script: "
+                f"{self.unsupported_raw_camera_keys}"
+            )
+
+        state = np.asarray(policy_state, dtype=np.float32)
+        if state.shape != (self.action_dim,):
+            raise ValueError(
+                f"Policy state must have shape ({self.action_dim},), "
+                f"got {state.shape}"
+            )
+        raw_states = {self.raw_state_key: state.copy()}
+        for raw_key, value in (extra_raw_states or {}).items():
+            raw_states[raw_key] = np.asarray(value, dtype=np.float32).copy()
+        missing_states = set(self.expected_raw_proprio_keys.values()) - set(
+            raw_states
+        )
+        if missing_states:
+            raise ValueError(
+                "Missing live proprio values required by the checkpoint: "
+                f"{sorted(missing_states)}"
+            )
+
+        encoded_cameras = {}
+        camera_tensors = self._camera_tensors(image, wrist_image)
+        with torch.inference_mode(), self._autocast():
+            for camera_key in self.expected_camera_keys:
+                image_tensor = camera_tensors[camera_key].to(self.device)
+                if self.wrapper.model.eval_image_augs:
+                    image_tensor = self.wrapper.model.eval_image_augs(
+                        image_tensor
+                    )
+                encoder_input = image_tensor.unsqueeze(1).unsqueeze(1)
+                encoded_cameras[camera_key] = self.policy_model.encoders[
+                    camera_key
+                ](encoder_input).detach()
+
+        self._observation_history.append(
+            {
+                "encoded_cameras": encoded_cameras,
+                "raw_states": raw_states,
+                "timestamp": (
+                    time.monotonic() if timestamp is None else float(timestamp)
+                ),
+            }
+        )
+
+    def record_executed_action(self, action: np.ndarray) -> None:
+        """Append the command actually sent to the robot, not the planned target."""
+        if not self.history_actions_enabled:
+            return
+        action = np.asarray(action, dtype=np.float32)
+        if action.shape != (self.action_dim,):
+            raise ValueError(
+                f"Executed action must have shape ({self.action_dim},), "
+                f"got {action.shape}"
+            )
+        self._executed_action_history.append(action.copy())
+
+    def _history_inputs(self) -> tuple[dict, dict[str, torch.Tensor]]:
+        if not self._observation_history:
+            raise RuntimeError(
+                "No cached observation. Call record_observation() before "
+                "predict_from_history()."
+            )
+
+        observations = list(self._observation_history)
+        obs_pad = self.history_horizon - len(observations)
+        padded_observations = [observations[0]] * obs_pad + observations
+        observation_mask = np.asarray(
+            [False] * obs_pad + [True] * len(observations),
+            dtype=np.bool_,
+        )
+
+        latest_state = padded_observations[-1]["raw_states"][self.raw_state_key]
+        dummy_actions = np.repeat(
+            latest_state[None],
+            self.action_horizon,
+            axis=0,
+        )
+        raw_sample: dict[str, torch.Tensor] = {
+            self.raw_action_key: torch.from_numpy(dummy_actions).unsqueeze(0),
+            "history_pad_mask": torch.from_numpy(observation_mask).unsqueeze(0),
+        }
+        for raw_key in self.expected_raw_proprio_keys.values():
+            values = np.stack(
+                [
+                    observation["raw_states"][raw_key]
+                    for observation in padded_observations
+                ],
+                axis=0,
+            )
+            raw_sample[raw_key] = torch.from_numpy(values).unsqueeze(0)
+
+        if self.history_actions_enabled:
+            actions = list(self._executed_action_history)
+            action_pad = self.history_horizon - len(actions)
+            padded_actions = [
+                np.zeros(self.action_dim, dtype=np.float32)
+                for _ in range(action_pad)
+            ] + actions
+            action_mask = np.asarray(
+                [False] * action_pad + [True] * len(actions),
+                dtype=np.bool_,
+            )
+            if len(self.history_raw_action_keys) != 1:
+                raise ValueError(
+                    "History rollout currently expects exactly one action-history "
+                    f"key, got {self.history_raw_action_keys}"
+                )
+            raw_sample["history_action_pad_mask"] = torch.from_numpy(
+                action_mask
+            ).unsqueeze(0)
+            raw_sample[self.history_raw_action_keys[0]] = torch.from_numpy(
+                np.stack(padded_actions, axis=0)
+            ).unsqueeze(0)
+
+        encoded_cameras = {}
+        for camera_key in self.expected_camera_keys:
+            encoded_cameras[camera_key] = torch.cat(
+                [
+                    observation["encoded_cameras"][camera_key]
+                    for observation in padded_observations
+                ],
+                dim=1,
+            )
+        return {self.embodiment_name: raw_sample}, encoded_cameras
+
+    @staticmethod
+    def _prediction_to_chunk(
+        preds: dict,
+        prediction_key: str,
+        action_dim: int,
+    ) -> np.ndarray:
+        if prediction_key not in preds:
+            raise KeyError(
+                f"Expected prediction key {prediction_key}, "
+                f"got {list(preds.keys())}"
+            )
+        chunk = (
+            preds[prediction_key].detach().float().cpu().numpy().squeeze(0)
+        )
+        if chunk.ndim != 2 or chunk.shape[1] != action_dim:
+            raise ValueError(
+                f"Expected action chunk shape (T,{action_dim}), "
+                f"got {chunk.shape}"
+            )
+        return chunk.astype(np.float32, copy=False)
+
+    def predict_from_history(self) -> np.ndarray:
+        if not self.uses_temporal_history:
+            raise RuntimeError(
+                "predict_from_history() requires a temporal-history checkpoint"
+            )
+        raw_batch, encoded_cameras = self._history_inputs()
+        with torch.inference_mode(), self._autocast():
+            processed = self.wrapper.model.process_batch_for_training(raw_batch)
+            preds = self.wrapper.model.forward_eval(
+                processed,
+                encoded_camera_features={
+                    self.embodiment_id: encoded_cameras
+                },
+            )
+        return self._prediction_to_chunk(
+            preds,
+            self.prediction_key,
+            self.action_dim,
+        )
 
     def _build_raw_batch(
         self,
@@ -476,6 +722,14 @@ class SO100HPTPolicy:
                         f"Extra raw state {raw_key!r} must be 1D, got shape {tuple(tensor.shape)}"
                     )
                 batch["so100_singlearm"][raw_key] = tensor.unsqueeze(0)
+        missing_states = set(self.expected_raw_proprio_keys.values()) - set(
+            batch["so100_singlearm"]
+        )
+        if missing_states:
+            raise ValueError(
+                "Missing live proprio values required by the checkpoint: "
+                f"{sorted(missing_states)}"
+            )
         return batch
 
     def predict(
@@ -486,6 +740,15 @@ class SO100HPTPolicy:
         *,
         wrist_image: np.ndarray | None = None,
     ) -> np.ndarray:
+        if self.uses_temporal_history:
+            self.record_observation(
+                image,
+                policy_state,
+                extra_raw_states,
+                wrist_image=wrist_image,
+            )
+            return self.predict_from_history()
+
         raw_batch = self._build_raw_batch(
             image,
             policy_state,
@@ -495,16 +758,11 @@ class SO100HPTPolicy:
         with torch.inference_mode(), self._autocast():
             processed = self.wrapper.model.process_batch_for_training(raw_batch)
             preds = self.wrapper.model.forward_eval(processed)
-        if self.prediction_key not in preds:
-            raise KeyError(
-                f"Expected prediction key {self.prediction_key}, got {list(preds.keys())}"
-            )
-        chunk = preds[self.prediction_key].detach().float().cpu().numpy().squeeze(0)
-        if chunk.ndim != 2 or chunk.shape[1] != self.action_dim:
-            raise ValueError(
-                f"Expected action chunk shape (T,{self.action_dim}), got {chunk.shape}"
-            )
-        return chunk.astype(np.float32, copy=False)
+        return self._prediction_to_chunk(
+            preds,
+            self.prediction_key,
+            self.action_dim,
+        )
 
 
 class SO100Safety:
@@ -792,6 +1050,68 @@ class AsyncVideoRecorder:
         raise ValueError(f"Unsupported input_color: {self.input_color}")
 
 
+class AsyncDualVideoRecorder:
+    """Record top/wrist streams independently without blocking the control loop."""
+
+    def __init__(
+        self,
+        top_path: str | Path | None,
+        wrist_path: str | Path | None,
+        *,
+        fps: float,
+        codec: str,
+        queue_size: int,
+        every_n_steps: int,
+        input_color: str,
+    ):
+        common = {
+            "fps": fps,
+            "codec": codec,
+            "queue_size": queue_size,
+            "every_n_steps": every_n_steps,
+            "input_color": input_color,
+        }
+        self.top = AsyncVideoRecorder(top_path, **common)
+        self.wrist = AsyncVideoRecorder(wrist_path, **common)
+
+    def __enter__(self):
+        self.top.__enter__()
+        self.wrist.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.top.__exit__(exc_type, exc, tb)
+        self.wrist.__exit__(exc_type, exc, tb)
+
+    def enqueue(
+        self,
+        step: int,
+        top_image: np.ndarray,
+        wrist_image: np.ndarray | None,
+    ) -> dict[str, bool]:
+        return {
+            "top": self.top.enqueue(step, top_image),
+            "wrist": (
+                False
+                if wrist_image is None
+                else self.wrist.enqueue(step, wrist_image)
+            ),
+        }
+
+    @property
+    def frames_dropped(self) -> dict[str, int]:
+        return {
+            "top": int(self.top.frames_dropped),
+            "wrist": int(self.wrist.frames_dropped),
+        }
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "top": self.top.summary(),
+            "wrist": self.wrist.summary(),
+        }
+
+
 def append_jsonl(path: str | Path | None, record: dict[str, Any]) -> None:
     if path is None:
         return
@@ -827,6 +1147,7 @@ class LiveSO100Source:
             "id": robot_id,
             "cameras": cameras,
             "use_degrees": True,
+            "use_force_proxy": bool(args.use_force_proxy),
             "disable_torque_on_disconnect": not args.keep_torque_on_disconnect,
             "max_relative_target": args.lerobot_max_relative_target,
         }
@@ -834,6 +1155,9 @@ class LiveSO100Source:
             config_kwargs["calibration_dir"] = calibration_dir
         self.robot = SO100Follower(SO100FollowerConfig(**config_kwargs))
         self.camera_key = args.camera_key
+        self.wrist_camera_key = (
+            args.wrist_camera_key if args.wrist_camera is not None else None
+        )
         self.calibration_fpath = self.robot.calibration_fpath
         if not self.calibration_fpath.is_file():
             raise FileNotFoundError(
@@ -845,32 +1169,74 @@ class LiveSO100Source:
 
     @staticmethod
     def _build_cameras(args: argparse.Namespace) -> dict[str, Any]:
+        from lerobot.cameras import ColorMode, Cv2Rotation
+
+        if (
+            args.wrist_camera is not None
+            and args.wrist_camera_key == args.camera_key
+        ):
+            raise ValueError(
+                "--wrist-camera-key must differ from --camera-key when using "
+                "two cameras"
+            )
+
+        camera_specs = [
+            (
+                args.camera_key,
+                args.camera,
+                bool(args.top_rotate_180),
+            )
+        ]
+        if args.wrist_camera is not None:
+            camera_specs.append(
+                (
+                    args.wrist_camera_key,
+                    args.wrist_camera,
+                    bool(args.wrist_rotate_180),
+                )
+            )
+
+        cameras: dict[str, Any] = {}
         if args.camera_type == "opencv":
             from lerobot.cameras.opencv.configuration_opencv import OpenCVCameraConfig
 
-            index_or_path: int | Path
-            if str(args.camera).isdigit():
-                index_or_path = int(args.camera)
-            else:
-                index_or_path = Path(args.camera).expanduser()
-            camera_cfg = OpenCVCameraConfig(
-                index_or_path=index_or_path,
-                fps=args.camera_fps,
-                width=args.camera_width,
-                height=args.camera_height,
-            )
+            for key, camera, rotate_180 in camera_specs:
+                cameras[key] = OpenCVCameraConfig(
+                    index_or_path=LiveSO100Source._camera_index_or_path(camera),
+                    fps=args.camera_fps,
+                    width=args.camera_width,
+                    height=args.camera_height,
+                    color_mode=ColorMode.RGB,
+                    rotation=(
+                        Cv2Rotation.ROTATE_180
+                        if rotate_180
+                        else Cv2Rotation.NO_ROTATION
+                    ),
+                    fourcc=args.camera_fourcc,
+                )
         elif args.camera_type == "realsense":
             from lerobot.cameras.realsense.configuration_realsense import RealSenseCameraConfig
 
-            camera_cfg = RealSenseCameraConfig(
-                serial_number_or_name=str(args.camera),
-                fps=args.camera_fps,
-                width=args.camera_width,
-                height=args.camera_height,
-            )
+            for key, camera, rotate_180 in camera_specs:
+                cameras[key] = RealSenseCameraConfig(
+                    serial_number_or_name=str(camera),
+                    fps=args.camera_fps,
+                    width=args.camera_width,
+                    height=args.camera_height,
+                    color_mode=ColorMode.RGB,
+                    rotation=(
+                        Cv2Rotation.ROTATE_180
+                        if rotate_180
+                        else Cv2Rotation.NO_ROTATION
+                    ),
+                )
         else:
             raise ValueError(f"Unsupported camera type: {args.camera_type}")
-        return {args.camera_key: camera_cfg}
+        return cameras
+
+    @staticmethod
+    def _camera_index_or_path(value: str) -> int | Path:
+        return int(value) if str(value).isdigit() else Path(value).expanduser()
 
     def connect(self, calibrate: bool) -> None:
         self.robot.connect(calibrate=calibrate)
@@ -901,14 +1267,45 @@ class LiveSO100Source:
 
     def observe(self) -> dict[str, Any]:
         obs = self.robot.get_observation()
-        if self.camera_key not in obs:
-            raise KeyError(f"Camera key {self.camera_key!r} not found in observation keys {list(obs)}")
+        expected_camera_keys = [self.camera_key]
+        if self.wrist_camera_key is not None:
+            expected_camera_keys.append(self.wrist_camera_key)
+        missing_cameras = [
+            key for key in expected_camera_keys if key not in obs
+        ]
+        if missing_cameras:
+            raise KeyError(
+                f"Camera keys {missing_cameras!r} not found in observation "
+                f"keys {list(obs)}"
+            )
         q = np.asarray([float(obs[f"{name}.pos"]) for name in ARM_JOINT_NAMES], dtype=np.float64)
         gripper = float(obs[f"{GRIPPER_NAME}.pos"])
+        load = None
+        if bool(getattr(self.robot.config, "use_force_proxy", False)):
+            load_keys = [
+                f"{name}.present_load"
+                for name in [*ARM_JOINT_NAMES, GRIPPER_NAME]
+            ]
+            missing_load = [key for key in load_keys if key not in obs]
+            if missing_load:
+                raise KeyError(
+                    f"Missing present_load keys {missing_load}; "
+                    f"observation keys={list(obs)}"
+                )
+            load = np.asarray(
+                [float(obs[key]) for key in load_keys],
+                dtype=np.float64,
+            )
         return {
             "image": np.asarray(obs[self.camera_key]),
+            "wrist_image": (
+                None
+                if self.wrist_camera_key is None
+                else np.asarray(obs[self.wrist_camera_key])
+            ),
             "q": q,
             "gripper": gripper,
+            "load": load,
             "raw": obs,
         }
 
@@ -947,10 +1344,22 @@ class OfflineZarrSource:
         idx = self.frame % int(self.group[state_key].shape[0])
         self.frame += 1
         image = decode_jpeg_value(self.group["images.front_1"][idx])
+        wrist_image = (
+            decode_jpeg_value(self.group["images.front_2"][idx])
+            if "images.front_2" in self.group
+            else None
+        )
+        load = (
+            np.asarray(self.group["obs_joint_load"][idx], dtype=np.float64)
+            if "obs_joint_load" in self.group
+            else None
+        )
         record = {
             "image": image,
+            "wrist_image": wrist_image,
             "q": self.q.copy(),
             "gripper": self.gripper,
+            "load": load,
             "raw": {"offline_frame_index": idx},
         }
         if self.action_representation == ACTION_REPRESENTATION_JOINT:
@@ -989,13 +1398,28 @@ def build_log_path(args: argparse.Namespace) -> Path | None:
     return Path("logs/so100_hpt/rollout_logs") / f"so100_hpt_rollout_{stamp}.jsonl"
 
 
-def build_video_path(args: argparse.Namespace) -> Path | None:
+def build_video_paths(
+    args: argparse.Namespace,
+) -> tuple[Path | None, Path | None]:
     if not args.record_video:
-        return None
-    if args.video_path is not None:
-        return Path(args.video_path).expanduser()
+        return None, None
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    return Path("logs/so100_hpt/rollout_videos") / f"so100_hpt_rollout_{stamp}.mp4"
+    if args.video_path is not None:
+        top_path = Path(args.video_path).expanduser()
+    else:
+        top_path = (
+            Path("logs/so100_hpt/rollout_videos")
+            / f"so100_hpt_rollout_top_{stamp}.mp4"
+        )
+    if args.wrist_camera is None and args.offline_zarr_episode is None:
+        return top_path, None
+    if args.wrist_video_path is not None:
+        wrist_path = Path(args.wrist_video_path).expanduser()
+    else:
+        wrist_path = top_path.with_name(
+            top_path.stem + "_wrist" + top_path.suffix
+        )
+    return top_path, wrist_path
 
 
 def make_source(args: argparse.Namespace):
@@ -1178,7 +1602,8 @@ def rollout_start_record(
     *,
     dry_run: bool,
     log_path: Path | None,
-    video_path: Path | None,
+    top_video_path: Path | None,
+    wrist_video_path: Path | None,
     policy: SO100HPTPolicy,
     arm_joint_limits_deg: np.ndarray | None,
 ) -> dict[str, Any]:
@@ -1194,6 +1619,12 @@ def rollout_start_record(
     record["camera_type"] = args.camera_type
     record["camera"] = args.camera
     record["camera_key"] = args.camera_key
+    record["wrist_camera"] = args.wrist_camera
+    record["wrist_camera_key"] = args.wrist_camera_key
+    record["top_rotate_180"] = bool(args.top_rotate_180)
+    record["wrist_rotate_180"] = bool(args.wrist_rotate_180)
+    record["camera_fourcc"] = args.camera_fourcc
+    record["use_force_proxy"] = bool(args.use_force_proxy)
     record["frequency"] = float(args.frequency)
     record["query_frequency"] = int(args.query_frequency)
     record["action_start_index"] = int(args.action_start_index)
@@ -1222,7 +1653,12 @@ def rollout_start_record(
     record["stuck_window"] = int(args.stuck_window)
     record["log_jsonl"] = None if log_path is None else str(log_path)
     record["record_video"] = bool(args.record_video)
-    record["video_path"] = None if video_path is None else str(video_path)
+    record["top_video_path"] = (
+        None if top_video_path is None else str(top_video_path)
+    )
+    record["wrist_video_path"] = (
+        None if wrist_video_path is None else str(wrist_video_path)
+    )
     record["action_representation"] = args.action_representation
     record["action_key"] = policy.prediction_key
     record["raw_state_key"] = policy.raw_state_key
@@ -1239,6 +1675,19 @@ def rollout_start_record(
     record["policy_expected_camera_keys"] = list(policy.expected_camera_keys)
     record["policy_expected_raw_camera_keys"] = dict(policy.expected_raw_camera_keys)
     record["policy_requires_wrist_image"] = bool(policy.requires_wrist_image)
+    record["policy_expected_proprio_keys"] = list(
+        policy.expected_proprio_keys
+    )
+    record["policy_extra_raw_state_keys"] = list(
+        policy.extra_raw_state_keys
+    )
+    record["policy_uses_temporal_history"] = bool(
+        policy.uses_temporal_history
+    )
+    record["policy_history_horizon"] = int(policy.history_horizon)
+    record["policy_history_actions_enabled"] = bool(
+        policy.history_actions_enabled
+    )
     if arm_joint_limits_deg is not None:
         record["arm_joint_limits_deg"] = np.asarray(arm_joint_limits_deg, dtype=np.float64).tolist()
     return record
@@ -1288,6 +1737,103 @@ def current_joint_pos_from_observation(obs: dict[str, Any]) -> np.ndarray:
     if joint_pos.shape != (6,):
         raise ValueError(f"Expected current joint policy state shape (6,), got {joint_pos.shape}")
     return joint_pos.astype(np.float32)
+
+
+def joint_load_from_observation(
+    obs: dict[str, Any],
+) -> np.ndarray | None:
+    load = obs.get("load")
+    if load is None:
+        return None
+    load = np.asarray(load, dtype=np.float64)
+    if load.shape != (6,):
+        raise ValueError(f"Expected joint load shape (6,), got {load.shape}")
+    return load
+
+
+def policy_extra_raw_states_from_observation(
+    policy: SO100HPTPolicy,
+    obs: dict[str, Any],
+) -> dict[str, np.ndarray]:
+    if not policy.expects_raw_state_key(JOINT_LOAD_RAW_KEY):
+        return {}
+    load = joint_load_from_observation(obs)
+    if load is None:
+        raise KeyError(
+            f"Checkpoint expects {JOINT_LOAD_RAW_KEY!r}, but the observation "
+            "does not contain joint load. Enable --use-force-proxy."
+        )
+    return {JOINT_LOAD_RAW_KEY: load.astype(np.float32)}
+
+
+def sent_joint_action(
+    sent: dict[str, Any],
+    fallback_q: np.ndarray,
+    fallback_gripper: float,
+) -> tuple[np.ndarray, str]:
+    """Recover the joint command accepted by LeRobot for causal history."""
+    action_keys = [
+        *[f"{name}.pos" for name in ARM_JOINT_NAMES],
+        f"{GRIPPER_NAME}.pos",
+    ]
+    if isinstance(sent, dict) and all(key in sent for key in action_keys):
+        return (
+            np.asarray(
+                [float(sent[key]) for key in action_keys],
+                dtype=np.float64,
+            ),
+            "robot_send_result",
+        )
+    fallback = np.concatenate(
+        [
+            np.asarray(fallback_q, dtype=np.float64),
+            np.asarray([float(fallback_gripper)], dtype=np.float64),
+        ]
+    )
+    return fallback, "safe_target_fallback"
+
+
+def executed_policy_action(
+    joint_action: np.ndarray,
+    action_representation: str,
+    kinematics: SO100Kinematics,
+    bridge: SO100FrameBridge,
+) -> np.ndarray:
+    joint_action = np.asarray(joint_action, dtype=np.float64)
+    if joint_action.shape != (6,):
+        raise ValueError(
+            f"Expected executed joint action shape (6,), got {joint_action.shape}"
+        )
+    if action_representation == ACTION_REPRESENTATION_JOINT:
+        return joint_action.astype(np.float32)
+    base_T_ee = kinematics.fk(joint_action[:5])
+    if action_representation == ACTION_REPRESENTATION_BASE_YPR:
+        return matrix_to_pose7_ypr(base_T_ee, float(joint_action[5]))
+    if action_representation == ACTION_REPRESENTATION_CAMERA_YPR:
+        return bridge.base_T_ee_to_camera_ypr(
+            base_T_ee,
+            float(joint_action[5]),
+        )
+    raise ValueError(
+        f"Unsupported action representation {action_representation!r}"
+    )
+
+
+def record_history_action_from_joint(
+    policy: SO100HPTPolicy,
+    joint_action: np.ndarray,
+    action_representation: str,
+    kinematics: SO100Kinematics,
+    bridge: SO100FrameBridge,
+) -> np.ndarray:
+    history_action = executed_policy_action(
+        joint_action,
+        action_representation,
+        kinematics,
+        bridge,
+    )
+    policy.record_executed_action(history_action)
+    return history_action
 
 
 def run(args: argparse.Namespace) -> None:
@@ -1356,7 +1902,50 @@ def run(args: argparse.Namespace) -> None:
         action_horizon=args.action_horizon,
         bgr_to_rgb=args.bgr_to_rgb,
         action_representation=args.action_representation,
+        use_history_actions=args.use_history_actions,
     )
+    expects_joint_load = policy.expects_raw_state_key(JOINT_LOAD_RAW_KEY)
+    if args.use_force_proxy is None:
+        args.use_force_proxy = expects_joint_load
+    if (
+        args.offline_zarr_episode is None
+        and expects_joint_load
+        and not args.use_force_proxy
+    ):
+        raise ValueError(
+            f"Checkpoint expects {JOINT_LOAD_RAW_KEY!r}; "
+            "--no-use-force-proxy is incompatible with this checkpoint."
+        )
+    if (
+        args.offline_zarr_episode is None
+        and policy.requires_wrist_image
+        and args.wrist_camera is None
+    ):
+        raise ValueError(
+            "Checkpoint expects a wrist image "
+            f"({DEFAULT_WRIST_RAW_IMAGE_KEY!r}). Pass --wrist-camera INDEX "
+            "and, if needed, --wrist-camera-key KEY."
+        )
+    if policy.unsupported_raw_camera_keys:
+        raise ValueError(
+            "Checkpoint expects camera inputs not supported by this rollout "
+            f"script: {policy.unsupported_raw_camera_keys}"
+        )
+    unsupported_extra_states = sorted(
+        set(policy.extra_raw_state_keys) - {JOINT_LOAD_RAW_KEY}
+    )
+    if unsupported_extra_states:
+        raise ValueError(
+            "Checkpoint expects extra proprio inputs not supported by this "
+            f"rollout script: {unsupported_extra_states}"
+        )
+    if policy.history_actions_enabled and len(
+        policy.history_raw_action_keys
+    ) != 1:
+        raise ValueError(
+            "Temporal-history rollout requires exactly one history action "
+            f"key, got {policy.history_raw_action_keys}"
+        )
     safety = SO100Safety(
         workspace_min=workspace_min,
         workspace_max=workspace_max,
@@ -1382,10 +1971,27 @@ def run(args: argparse.Namespace) -> None:
     last_step: int | None = None
     stuck_counter = 0
     log_path = None if args.no_log else build_log_path(args)
-    video_path = build_video_path(args)
+    top_video_path, wrist_video_path = build_video_paths(args)
 
     print(f"[so100] checkpoint: {args.checkpoint}")
     print(f"[so100] action_representation: {args.action_representation}")
+    print(
+        "[so100] policy inputs: "
+        f"cameras={policy.expected_raw_camera_keys} "
+        f"requires_wrist={policy.requires_wrist_image} "
+        f"extra_state={policy.extra_raw_state_keys}"
+    )
+    print(
+        "[so100] live inputs: "
+        f"top_camera={args.camera} wrist_camera={args.wrist_camera} "
+        f"use_force_proxy={args.use_force_proxy}"
+    )
+    print(
+        f"[so100] temporal_history={policy.uses_temporal_history} "
+        f"history_horizon={policy.history_horizon} "
+        f"history_actions_enabled={policy.history_actions_enabled} "
+        "history_encoder=sync-per-observation"
+    )
     print(f"[so100] dry_run: {dry_run}  enable_motors: {args.enable_motors}")
     print(
         f"[so100] query_frequency: {args.query_frequency} at {args.frequency} Hz "
@@ -1396,10 +2002,14 @@ def run(args: argparse.Namespace) -> None:
         f"blend_dims={args.rollout_blend_dims}"
     )
     print(f"[so100] log_jsonl: {log_path}")
-    print(f"[so100] video_path: {video_path}")
+    print(
+        f"[so100] top_video: {top_video_path} "
+        f"wrist_video: {wrist_video_path}"
+    )
     if dry_run:
         print("[so100] motors are disabled; add --enable-motors to send commands")
 
+    policy.reset_history()
     source.connect(calibrate=args.calibrate)
     try:
         if args.print_motor_registers and hasattr(source, "read_motor_registers"):
@@ -1438,16 +2048,38 @@ def run(args: argparse.Namespace) -> None:
                 warm_policy_state = warm_base_ypr
             else:
                 warm_policy_state = warm_ee_camera_ypr
+            warm_extra_raw_states = policy_extra_raw_states_from_observation(
+                policy,
+                warm_obs,
+            )
             start = time.perf_counter()
-            for _ in range(args.warmup_iters):
-                _ = policy.predict(warm_obs["image"], warm_policy_state)
+            if policy.uses_temporal_history:
+                policy.record_observation(
+                    warm_obs["image"],
+                    warm_policy_state,
+                    warm_extra_raw_states,
+                    wrist_image=warm_obs.get("wrist_image"),
+                )
+                for _ in range(args.warmup_iters):
+                    _ = policy.predict_from_history()
+            else:
+                for _ in range(args.warmup_iters):
+                    _ = policy.predict(
+                        warm_obs["image"],
+                        warm_policy_state,
+                        warm_extra_raw_states,
+                        wrist_image=warm_obs.get("wrist_image"),
+                    )
             print(
                 f"[so100] warmed policy with {args.warmup_iters} iterations "
                 f"in {(time.perf_counter() - start) * 1000.0:.1f} ms"
             )
+            # Do not leak warm-up frames or dummy actions into the episode.
+            policy.reset_history()
 
-        with JsonlLogger(log_path) as logger, AsyncVideoRecorder(
-            video_path,
+        with JsonlLogger(log_path) as logger, AsyncDualVideoRecorder(
+            top_video_path,
+            wrist_video_path,
             fps=args.video_fps,
             codec=args.video_codec,
             queue_size=args.video_queue_size,
@@ -1463,7 +2095,8 @@ def run(args: argparse.Namespace) -> None:
                     args,
                     dry_run=dry_run,
                     log_path=log_path,
-                    video_path=video_path,
+                    top_video_path=top_video_path,
+                    wrist_video_path=wrist_video_path,
                     policy=policy,
                     arm_joint_limits_deg=arm_joint_limits_deg,
                 )
@@ -1474,9 +2107,14 @@ def run(args: argparse.Namespace) -> None:
 
                 obs_t = timed(source.observe)
                 obs = obs_t.value
-                video_enqueued = video_recorder.enqueue(step, obs["image"])
+                video_enqueued = video_recorder.enqueue(
+                    step,
+                    obs["image"],
+                    obs.get("wrist_image"),
+                )
                 q_current = np.asarray(obs["q"], dtype=np.float64)
                 current_gripper = float(obs["gripper"])
+                current_joint_load = joint_load_from_observation(obs)
                 previous_observed_q = last_observed_q.copy() if last_observed_q is not None else None
                 previous_observed_gripper = last_observed_gripper
                 previous_sent_gripper = last_sent_gripper
@@ -1524,14 +2162,48 @@ def run(args: argparse.Namespace) -> None:
                     policy_state = current_ee_base_ypr
                 else:
                     policy_state = current_ee_camera_ypr
+                extra_raw_states = policy_extra_raw_states_from_observation(
+                    policy,
+                    obs,
+                )
+                if policy.uses_temporal_history:
+                    history_encode_t = timed(
+                        lambda: policy.record_observation(
+                            obs["image"],
+                            policy_state,
+                            extra_raw_states,
+                            wrist_image=obs.get("wrist_image"),
+                            timestamp=time.monotonic(),
+                        )
+                    )
+                    record["history_encode_ms"] = history_encode_t.ms
                 record["ee_camera_ypr"] = current_ee_camera_ypr.tolist()
                 record["ee_base_ypr"] = current_ee_base_ypr.tolist()
                 record["joint_pos"] = current_joint_pos.tolist()
+                record["joint_load"] = (
+                    None
+                    if current_joint_load is None
+                    else current_joint_load.tolist()
+                )
                 record["policy_state"] = policy_state.tolist()
+                record["policy_extra_raw_states"] = {
+                    key: np.asarray(value, dtype=np.float64).tolist()
+                    for key, value in extra_raw_states.items()
+                }
 
                 should_query = step % args.query_frequency == 0 or not action_queue
                 if should_query:
-                    infer_t = timed(lambda: policy.predict(obs["image"], policy_state))
+                    if policy.uses_temporal_history:
+                        infer_t = timed(policy.predict_from_history)
+                    else:
+                        infer_t = timed(
+                            lambda: policy.predict(
+                                obs["image"],
+                                policy_state,
+                                extra_raw_states,
+                                wrist_image=obs.get("wrist_image"),
+                            )
+                        )
                     last_prediction = infer_t.value
                     gripper_index = last_prediction.shape[1] - 1
                     pred_gripper_chunk = last_prediction[:, gripper_index].astype(
@@ -1715,6 +2387,16 @@ def run(args: argparse.Namespace) -> None:
                     record["ik_ms"] = ik_t.ms
                     if q_ik is None:
                         record["skip_reason"] = "ik_nonfinite"
+                        if policy.history_actions_enabled:
+                            history_action = record_history_action_from_joint(
+                                policy,
+                                current_joint_pos,
+                                args.action_representation,
+                                kinematics,
+                                bridge,
+                            )
+                            record["history_action"] = history_action.tolist()
+                            record["history_action_source"] = "observed_hold_after_skip"
                         logger.write(record)
                         print(f"[so100] step {step}: IK returned non-finite values; skipping")
                         continue
@@ -1727,6 +2409,18 @@ def run(args: argparse.Namespace) -> None:
                         record["ik_warning"] = "ik_pos_error"
                         if not dry_run:
                             record["skip_reason"] = "ik_pos_error"
+                            if policy.history_actions_enabled:
+                                history_action = record_history_action_from_joint(
+                                    policy,
+                                    current_joint_pos,
+                                    args.action_representation,
+                                    kinematics,
+                                    bridge,
+                                )
+                                record["history_action"] = history_action.tolist()
+                                record["history_action_source"] = (
+                                    "observed_hold_after_skip"
+                                )
                             logger.write(record)
                             print(
                                 f"[so100] step {step}: IK pos error {ik_pos_error:.4f} m "
@@ -1777,6 +2471,16 @@ def run(args: argparse.Namespace) -> None:
                     record["ik_ms"] = ik_t.ms
                     if q_ik is None:
                         record["skip_reason"] = "ik_nonfinite"
+                        if policy.history_actions_enabled:
+                            history_action = record_history_action_from_joint(
+                                policy,
+                                current_joint_pos,
+                                args.action_representation,
+                                kinematics,
+                                bridge,
+                            )
+                            record["history_action"] = history_action.tolist()
+                            record["history_action_source"] = "observed_hold_after_skip"
                         logger.write(record)
                         print(f"[so100] step {step}: IK returned non-finite values; skipping")
                         continue
@@ -1789,6 +2493,18 @@ def run(args: argparse.Namespace) -> None:
                         record["ik_warning"] = "ik_pos_error"
                         if not dry_run:
                             record["skip_reason"] = "ik_pos_error"
+                            if policy.history_actions_enabled:
+                                history_action = record_history_action_from_joint(
+                                    policy,
+                                    current_joint_pos,
+                                    args.action_representation,
+                                    kinematics,
+                                    bridge,
+                                )
+                                record["history_action"] = history_action.tolist()
+                                record["history_action_source"] = (
+                                    "observed_hold_after_skip"
+                                )
                             logger.write(record)
                             print(
                                 f"[so100] step {step}: IK pos error {ik_pos_error:.4f} m "
@@ -1902,8 +2618,27 @@ def run(args: argparse.Namespace) -> None:
                 if sent_gripper is None:
                     sent_gripper = gripper_safe
                 sent_gripper = float(sent_gripper)
+                sent_joint_pos, sent_joint_pos_source = sent_joint_action(
+                    sent,
+                    q_safe,
+                    sent_gripper,
+                )
+                if policy.history_actions_enabled:
+                    history_action = record_history_action_from_joint(
+                        policy,
+                        sent_joint_pos,
+                        args.action_representation,
+                        kinematics,
+                        bridge,
+                    )
+                    record["history_action"] = history_action.tolist()
+                    record["history_action_source"] = (
+                        sent_joint_pos_source
+                    )
                 record["send_ms"] = send_ms
                 record["sent"] = sent
+                record["sent_joint_pos"] = sent_joint_pos.tolist()
+                record["sent_joint_pos_source"] = sent_joint_pos_source
                 record["sent_gripper"] = sent_gripper
                 record["sent_gripper_delta_from_current"] = sent_gripper - current_gripper
                 record["sent_gripper_delta_from_target"] = sent_gripper - target_gripper
@@ -1914,7 +2649,7 @@ def run(args: argparse.Namespace) -> None:
                     else float("nan")
                 )
                 record["loop_ms"] = (time.perf_counter() - loop_start) * 1000.0
-                last_sent_q = q_safe.copy()
+                last_sent_q = sent_joint_pos[:5].copy()
                 last_sent_gripper = sent_gripper
                 last_step = step
                 logger.write(record)
@@ -1949,7 +2684,7 @@ def run(args: argparse.Namespace) -> None:
 
         if last_prediction is not None:
             print(f"[so100] last prediction shape: {last_prediction.shape}")
-        if video_path is not None:
+        if top_video_path is not None or wrist_video_path is not None:
             video_summary = video_recorder.summary()
             print(f"[so100] video summary: {video_summary}")
         if args.post_rollout_hold_s > 0:
@@ -2065,11 +2800,45 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--calibrate", action="store_true", help="Allow LeRobot calibration prompt.")
     parser.add_argument("--camera-type", default="opencv", choices=["opencv", "realsense"])
-    parser.add_argument("--camera", default="0", help="OpenCV index/path or RealSense serial/name.")
+    parser.add_argument(
+        "--camera",
+        default="0",
+        help="Top camera OpenCV index/path or RealSense serial/name.",
+    )
     parser.add_argument("--camera-key", default="front")
+    parser.add_argument(
+        "--wrist-camera",
+        default=None,
+        help=(
+            "Optional wrist camera OpenCV index/path or RealSense serial/name. "
+            "Required when the checkpoint expects front_img_2."
+        ),
+    )
+    parser.add_argument(
+        "--wrist-camera-key",
+        default=DEFAULT_WRIST_CAMERA_KEY,
+        help="LeRobot observation key for --wrist-camera.",
+    )
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
     parser.add_argument("--camera-fps", type=int, default=30)
+    parser.add_argument(
+        "--camera-fourcc",
+        default=None,
+        help="Optional OpenCV capture fourcc such as MJPG.",
+    )
+    parser.add_argument(
+        "--top-rotate-180",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Rotate the top camera image by 180 degrees in the capture backend.",
+    )
+    parser.add_argument(
+        "--wrist-rotate-180",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Rotate the wrist camera image by 180 degrees in the capture backend.",
+    )
     parser.add_argument("--bgr-to-rgb", action="store_true")
     parser.add_argument(
         "--print-motor-registers",
@@ -2140,6 +2909,16 @@ def parse_args() -> argparse.Namespace:
             "heads and 64 for older MLP heads."
         ),
     )
+    parser.add_argument(
+        "--use-history-actions",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Include executed-action history for TemporalMemory checkpoints. "
+            "Pass --no-use-history-actions for checkpoints trained with "
+            "observation history but without the history-action transform."
+        ),
+    )
     parser.add_argument("--max-steps", type=int, default=300)
     parser.add_argument("--print-every", type=int, default=1)
     parser.add_argument("--warmup-iters", type=int, default=3)
@@ -2177,6 +2956,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--workspace-min", nargs=3, type=float, default=None)
     parser.add_argument("--workspace-max", nargs=3, type=float, default=None)
     parser.add_argument("--lerobot-max-relative-target", type=float, default=None)
+    parser.add_argument(
+        "--use-force-proxy",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Read Present_Load for all five joints and gripper. Defaults to "
+            "auto: enabled when the checkpoint expects "
+            "observations.state.joint_load."
+        ),
+    )
     parser.add_argument(
         "--stuck-action",
         choices=["none", "warn", "stop"],
@@ -2216,7 +3005,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--video-path",
         default=None,
-        help="Output video path. Defaults to logs/so100_hpt/rollout_videos/<timestamp>.mp4.",
+        help=(
+            "Top-camera video path. Defaults to "
+            "logs/so100_hpt/rollout_videos/<timestamp>.mp4."
+        ),
+    )
+    parser.add_argument(
+        "--wrist-video-path",
+        default=None,
+        help=(
+            "Wrist-camera video path. Defaults to the top path with a "
+            "_wrist suffix."
+        ),
     )
     parser.add_argument(
         "--video-fps",

@@ -26,32 +26,43 @@ class So100SingleArm(Embodiment):
             "camera_frame_ypr_force",
             "base_frame_ypr",
             "joint",
+            "joint_dual_camera",
             "joint_load",
             "joint_load_dual_camera",
         ] = "camera_frame_ypr",
         chunk_length: int | None = None,
         stride: int | None = None,
+        include_action_history: bool = False,
     ) -> list[Transform]:
         if mode not in {
             "camera_frame_ypr",
             "camera_frame_ypr_force",
             "base_frame_ypr",
             "joint",
+            "joint_dual_camera",
             "joint_load",
             "joint_load_dual_camera",
         }:
             raise ValueError(
                 f"Unsupported SO100 transform mode '{mode}'. "
                 "Expected 'camera_frame_ypr', 'camera_frame_ypr_force', "
-                "'base_frame_ypr', 'joint', 'joint_load', or "
-                "'joint_load_dual_camera'."
+                "'base_frame_ypr', 'joint', 'joint_dual_camera', "
+                "'joint_load', or 'joint_load_dual_camera'."
             )
-        if mode in {"joint", "joint_load", "joint_load_dual_camera"}:
+        if mode in {
+            "joint",
+            "joint_dual_camera",
+            "joint_load",
+            "joint_load_dual_camera",
+        }:
             return build_so100_singlearm_joint_transform_list(
                 load_raw_key=(
                     "obs_joint_load"
                     if mode in {"joint_load", "joint_load_dual_camera"}
                     else None
+                ),
+                history_action_raw_key=(
+                    "history_cmd_joint_pos" if include_action_history else None
                 ),
                 chunk_length=chunk_length or cls.ACTION_CHUNK_LENGTH,
                 stride=stride or cls.ACTION_STRIDE,
@@ -85,23 +96,35 @@ class So100SingleArm(Embodiment):
             "camera_frame_ypr_force",
             "base_frame_ypr",
             "joint",
+            "joint_dual_camera",
             "joint_load",
             "joint_load_dual_camera",
         ] = "camera_frame_ypr",
+        history_horizon: int = 1,
+        include_action_history: bool = False,
     ):
+        if history_horizon < 1:
+            raise ValueError(
+                f"history_horizon must be at least 1, got {history_horizon}"
+            )
+        if include_action_history and history_horizon == 1:
+            raise ValueError(
+                "include_action_history requires history_horizon > 1"
+            )
         if keymap_mode not in {
             "camera_frame_ypr",
             "camera_frame_ypr_force",
             "base_frame_ypr",
             "joint",
+            "joint_dual_camera",
             "joint_load",
             "joint_load_dual_camera",
         }:
             raise ValueError(
                 f"Unsupported SO100 keymap mode '{keymap_mode}'. "
                 "Expected 'camera_frame_ypr', 'camera_frame_ypr_force', "
-                "'base_frame_ypr', 'joint', 'joint_load', or "
-                "'joint_load_dual_camera'."
+                "'base_frame_ypr', 'joint', 'joint_dual_camera', "
+                "'joint_load', or 'joint_load_dual_camera'."
             )
         keymap = {
             cls.VIZ_IMAGE_KEY: {
@@ -109,12 +132,17 @@ class So100SingleArm(Embodiment):
                 "zarr_key": "images.front_1",
             },
         }
-        if keymap_mode == "joint_load_dual_camera":
+        if keymap_mode in {"joint_dual_camera", "joint_load_dual_camera"}:
             keymap["observations.images.front_img_2"] = {
                 "key_type": "camera_keys",
                 "zarr_key": "images.front_2",
             }
-        if keymap_mode in {"joint", "joint_load", "joint_load_dual_camera"}:
+        if keymap_mode in {
+            "joint",
+            "joint_dual_camera",
+            "joint_load",
+            "joint_load_dual_camera",
+        }:
             keymap.update(
                 {
                     "obs_joint_pos": {
@@ -133,6 +161,37 @@ class So100SingleArm(Embodiment):
                     "key_type": "proprio_keys",
                     "zarr_key": "obs_joint_load",
                 }
+
+            if history_horizon > 1:
+                observation_keys = [
+                    cls.VIZ_IMAGE_KEY,
+                    "obs_joint_pos",
+                ]
+                if keymap_mode in {"joint_dual_camera", "joint_load_dual_camera"}:
+                    observation_keys.append("observations.images.front_img_2")
+                if keymap_mode in {"joint_load", "joint_load_dual_camera"}:
+                    observation_keys.append("obs_joint_load")
+
+                for key in observation_keys:
+                    keymap[key].update(
+                        {
+                            "past_horizon": history_horizon,
+                            "pad_mode": "repeat_first",
+                            "mask_key": "history_pad_mask",
+                        }
+                    )
+
+                if include_action_history:
+                    keymap["history_cmd_joint_pos"] = {
+                        "key_type": "history_action_keys",
+                        "zarr_key": "cmd_joint_pos",
+                        "past_horizon": history_horizon,
+                        # At decision time t, only commands through t - 1 are
+                        # part of the causal history.
+                        "offset": -1,
+                        "pad_mode": "zeros",
+                        "mask_key": "history_action_pad_mask",
+                    }
             return keymap
 
         obs_zarr_key = (

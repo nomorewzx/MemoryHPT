@@ -651,22 +651,44 @@ class ResNet(PolicyStem):
         Returns:
             Flatten tensor with shape [B, M, 512]
         """
-        B, *_, H, W = x.shape
-        x = x.view(len(x), -1, 3, H, W)
+        if x.ndim != 6:
+            raise ValueError(
+                "ResNet expects [B, T, N, C, H, W], "
+                f"got {tuple(x.shape)}"
+            )
+        B, T, N, C, H, W = x.shape
+        if C != 3:
+            raise ValueError(f"ResNet expects RGB images, got {C} channels")
         if self.num_of_copy > 1:
             # separate encoding for each view
+            if N > self.num_of_copy:
+                raise ValueError(
+                    f"Received {N} views but only {self.num_of_copy} "
+                    "ResNet copies are configured"
+                )
             out = []
-            iter_num = min(self.num_of_copy, x.shape[1])
-            for idx in range(iter_num):
-                input = x[:, idx]
+            for idx in range(N):
+                input = x[:, :, idx].reshape(B * T, C, H, W)
                 net = self.net[idx]
-                out.append(net(input))
-            feat = torch.stack(out, dim=1)
+                view_feat = net(input)
+                view_feat = view_feat.reshape(
+                    B,
+                    T,
+                    view_feat.shape[1],
+                    view_feat.shape[2],
+                    view_feat.shape[3],
+                )
+                out.append(view_feat)
+            feat = torch.stack(out, dim=2)
         else:
-            x = x.view(-1, 3, H, W)
+            x = x.reshape(-1, C, H, W)
             feat = self.net(x)
-        # concat along time
-        feat = feat.view(B, feat.shape[1], -1).transpose(1, 2)
+            _, channels, feat_h, feat_w = feat.shape
+            feat = feat.reshape(B, T, N, channels, feat_h, feat_w)
+            feat = feat.flatten(-2).permute(0, 1, 2, 4, 3)
+            return self.proj(feat)
+
+        feat = feat.flatten(-2).permute(0, 1, 2, 4, 3)
         feat = self.proj(feat)
         return feat
 
@@ -686,12 +708,17 @@ class TinyConvImageEncoder(PolicyStem):
         self.proj = nn.Linear(32, output_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        B, *_, H, W = x.shape
-        x = x.view(-1, 3, H, W)
+        if x.ndim != 6:
+            raise ValueError(
+                "TinyConvImageEncoder expects [B, T, N, C, H, W], "
+                f"got {tuple(x.shape)}"
+            )
+        B, T, N, C, H, W = x.shape
+        x = x.reshape(-1, C, H, W)
         feat = self.net(x)
         feat = feat.flatten(2).transpose(1, 2)
         feat = self.proj(feat)
-        return feat.view(B, -1, feat.shape[-1])
+        return feat.reshape(B, T, N, feat.shape[-2], feat.shape[-1])
 
 
 class T5Encoder(PolicyStem):

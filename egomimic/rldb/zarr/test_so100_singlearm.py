@@ -33,6 +33,9 @@ def _write_so100_zarr(root: Path) -> Path:
     )
     cmd = obs + np.array([0.5, 0.0, 0.0, 0.0, 0.0, 0.05, 10.0], dtype=np.float32)
     force_proxy = np.arange(5 * 12, dtype=np.float32).reshape(5, 12)
+    joint_pos = np.arange(5 * 6, dtype=np.float32).reshape(5, 6) / 10.0
+    joint_load = joint_pos + 100.0
+    cmd_joint_pos = joint_pos + 10.0
     store.create_dataset("obs_ee_pose_cam_rotvec", shape=obs.shape, data=obs, chunks=(5, 7))
     store.create_dataset("cmd_ee_pose_cam_rotvec", shape=cmd.shape, data=cmd, chunks=(5, 7))
     store.create_dataset(
@@ -40,6 +43,24 @@ def _write_so100_zarr(root: Path) -> Path:
         shape=force_proxy.shape,
         data=force_proxy,
         chunks=(5, 12),
+    )
+    store.create_dataset(
+        "obs_joint_pos",
+        shape=joint_pos.shape,
+        data=joint_pos,
+        chunks=(5, 6),
+    )
+    store.create_dataset(
+        "obs_joint_load",
+        shape=joint_load.shape,
+        data=joint_load,
+        chunks=(5, 6),
+    )
+    store.create_dataset(
+        "cmd_joint_pos",
+        shape=cmd_joint_pos.shape,
+        data=cmd_joint_pos,
+        chunks=(5, 6),
     )
 
     encoded_values = []
@@ -56,6 +77,13 @@ def _write_so100_zarr(root: Path) -> Path:
         dtype=encoded.dtype,
     )
     store["images.front_1"][:] = encoded
+    store.create_dataset(
+        "images.front_2",
+        shape=(5,),
+        chunks=(1,),
+        dtype=encoded.dtype,
+    )
+    store["images.front_2"][:] = encoded
 
     store.attrs.update(
         {
@@ -78,6 +106,26 @@ def _write_so100_zarr(root: Path) -> Path:
                     "dtype": "jpeg",
                     "shape": [12, 16, 3],
                     "names": ["height", "width", "channel"],
+                },
+                "images.front_2": {
+                    "dtype": "jpeg",
+                    "shape": [12, 16, 3],
+                    "names": ["height", "width", "channel"],
+                },
+                "obs_joint_pos": {
+                    "dtype": "float32",
+                    "shape": [6],
+                    "names": [f"joint_{idx}" for idx in range(6)],
+                },
+                "obs_joint_load": {
+                    "dtype": "float32",
+                    "shape": [6],
+                    "names": [f"load_{idx}" for idx in range(6)],
+                },
+                "cmd_joint_pos": {
+                    "dtype": "float32",
+                    "shape": [6],
+                    "names": [f"joint_{idx}" for idx in range(6)],
                 },
                 "observations.state.force_proxy": {
                     "dtype": "float32",
@@ -155,5 +203,78 @@ def test_so100_force_mode_loads_force_proxy(tmp_path: Path) -> None:
     np.testing.assert_allclose(
         sample["observations.state.force_proxy"].numpy(),
         np.arange(12, dtype=np.float32),
+        atol=1e-6,
+    )
+
+
+def test_so100_joint_history_is_left_padded_and_causally_aligned(
+    tmp_path: Path,
+) -> None:
+    _write_so100_zarr(tmp_path)
+    resolver = LocalEpisodeResolver(
+        folder_path=tmp_path,
+        key_map=So100SingleArm.get_keymap(
+            mode="joint_load_dual_camera",
+            history_horizon=4,
+            include_action_history=True,
+        ),
+        transform_list=So100SingleArm.get_transform_list(
+            mode="joint_load_dual_camera",
+            chunk_length=8,
+            include_action_history=True,
+        ),
+    )
+    dataset = MultiDataset._from_resolver(
+        resolver=resolver,
+        filters=DatasetFilter(),
+        mode="total",
+        valid_ratio=0.0,
+    )
+
+    first = dataset[0]
+    assert tuple(first["observations.images.front_img_1"].shape) == (
+        4,
+        3,
+        12,
+        16,
+    )
+    assert tuple(first["observations.images.front_img_2"].shape) == (
+        4,
+        3,
+        12,
+        16,
+    )
+    assert tuple(first["observations.state.joint_pos"].shape) == (4, 6)
+    assert tuple(first["observations.state.joint_load"].shape) == (4, 6)
+    assert tuple(first["observations.history.actions_joint"].shape) == (4, 6)
+    assert first["history_pad_mask"].tolist() == [False, False, False, True]
+    assert first["history_action_pad_mask"].tolist() == [
+        False,
+        False,
+        False,
+        False,
+    ]
+    assert torch.count_nonzero(
+        first["observations.history.actions_joint"]
+    ).item() == 0
+    assert torch.equal(
+        first["observations.state.joint_pos"][0],
+        first["observations.state.joint_pos"][-1],
+    )
+
+    fourth = dataset[3]
+    assert fourth["history_pad_mask"].tolist() == [True, True, True, True]
+    assert fourth["history_action_pad_mask"].tolist() == [
+        False,
+        True,
+        True,
+        True,
+    ]
+    expected_previous_commands = (
+        np.arange(3 * 6, dtype=np.float32).reshape(3, 6) / 10.0 + 10.0
+    )
+    np.testing.assert_allclose(
+        fourth["observations.history.actions_joint"][1:].numpy(),
+        expected_previous_commands,
         atol=1e-6,
     )

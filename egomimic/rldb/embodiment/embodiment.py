@@ -147,13 +147,14 @@ class Embodiment(ABC):
         norm_mode: bool = False,
         annotation_key=None,
         mode: str | None = None,
+        **keymap_kwargs,
     ):
         """Returns a dictionary mapping from the raw keys in the dataset to the canonical keys used by the model."""
         if keymap_mode is None:
             keymap_mode = mode
         if keymap_mode is None:
             raise ValueError("keymap_mode or mode must be provided")
-        key_map = cls._get_keymap(keymap_mode)
+        key_map = cls._get_keymap(keymap_mode, **keymap_kwargs)
         if annotation_key is not None and not norm_mode:
             key_map[annotation_key] = {
                 "key_type": "annotation_keys",
@@ -170,7 +171,7 @@ class Embodiment(ABC):
         return key_map
 
     @abstractmethod
-    def _get_keymap(cls, keymap_mode: str):
+    def _get_keymap(cls, keymap_mode: str, **kwargs):
         raise NotImplementedError
 
     @classmethod

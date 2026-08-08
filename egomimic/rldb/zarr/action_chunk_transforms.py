@@ -1026,7 +1026,9 @@ def build_so100_singlearm_joint_transform_list(
     obs_raw_key: str = "obs_joint_pos",
     action_raw_key: str = "cmd_joint_pos",
     load_raw_key: str | None = None,
+    history_action_raw_key: str | None = None,
     actions_key: str = "actions_joint",
+    history_actions_key: str = "observations.history.actions_joint",
     obs_key: str = "observations.state.joint_pos",
     load_key: str = "observations.state.joint_load",
     chunk_length: int = 64,
@@ -1063,6 +1065,15 @@ def build_so100_singlearm_joint_transform_list(
             )
         )
         tensor_keys.append(load_key)
+    if history_action_raw_key is not None:
+        transforms.append(
+            ConcatKeys(
+                key_list=[history_action_raw_key],
+                new_key_name=history_actions_key,
+                delete_old_keys=True,
+            )
+        )
+        tensor_keys.append(history_actions_key)
 
     transforms.extend(
         [

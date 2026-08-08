@@ -33,6 +33,7 @@ except ModuleNotFoundError:  # pragma: no cover - eval logging fallback
 
 from egomimic.algo.algo import Algo
 from egomimic.models.hpt_nets import MultiheadAttention, SimpleTransformer
+from egomimic.models.temporal_memory import TemporalMemory
 from egomimic.rldb.embodiment.embodiment import get_embodiment, get_embodiment_id
 from egomimic.utils.egomimicUtils import (
     STD_SCALE,
@@ -64,6 +65,7 @@ class HPTModel(nn.Module):
         use_domain_embedding=False,
         drop_path=0.0,
         weight_init_style="pytorch",
+        temporal_memory=None,
         **kwargs,
     ):
         """
@@ -139,6 +141,26 @@ class HPTModel(nn.Module):
         self.lambd = None
 
         self.diffusion = None
+
+        temporal_memory = temporal_memory or {}
+        self.temporal_memory_enabled = bool(
+            temporal_memory.get("enabled", False)
+        )
+        self.memory_only_modalities = set(
+            temporal_memory.get("memory_only_modalities", [])
+        )
+        if self.temporal_memory_enabled:
+            memory_kwargs = {
+                key: value
+                for key, value in temporal_memory.items()
+                if key not in {"enabled", "memory_only_modalities"}
+            }
+            self.temporal_memory = TemporalMemory(
+                embed_dim=embed_dim,
+                **memory_kwargs,
+            )
+        else:
+            self.temporal_memory = None
 
     def init_encoder(self, modality, encoder_spec):
         """
@@ -376,14 +398,16 @@ class HPTModel(nn.Module):
         """
         feats = []
         feat_dict = {}
+        temporal_tokens = []
+        temporal_masks = []
         for modality in self.modalities.get(domain, []) + self.shared_keys:
             if modality not in data:
                 continue
-            if modality in self.shared_keys:
-                domain = "shared"
+            stem_domain = "shared" if modality in self.shared_keys else domain
 
-            stem = self.stems[f"{domain}_{modality}"]
-            if modality in self.encoders:
+            stem = self.stems[f"{stem_domain}_{modality}"]
+            encoded_modalities = data.get("_encoded_modalities", ())
+            if modality in self.encoders and modality not in encoded_modalities:
                 data[modality] = self.encoders[modality](data[modality])
 
             data_shape = data[modality].shape
@@ -392,7 +416,9 @@ class HPTModel(nn.Module):
 
             if (
                 getattr(self, "train_mode", False)
-                and self.stem_spec[domain][modality].specs.random_horizon_masking
+                and self.stem_spec[stem_domain][
+                    modality
+                ].specs.random_horizon_masking
                 and data_horizon > 1
             ):
                 horizon = np.random.randint(1, data_horizon + 1)
@@ -408,9 +434,49 @@ class HPTModel(nn.Module):
             data[modality] = data[modality] + positional_embedding.view(
                 data[modality].shape
             )
-            stem_token = stem.compute_latent(data[modality])
-            feats.append(stem_token)
-            feat_dict[modality] = stem_token
+            if self.temporal_memory_enabled and data_horizon > 1:
+                batch_size = data[modality].shape[0]
+                per_frame_data = data[modality].reshape(
+                    batch_size * data_horizon,
+                    1,
+                    *data[modality].shape[2:],
+                )
+                per_frame_token = stem.compute_latent(per_frame_data).reshape(
+                    batch_size,
+                    data_horizon,
+                    -1,
+                    self.embed_dim,
+                )
+                if modality.startswith("history_action"):
+                    valid_mask = data.get("history_action_pad_mask")
+                else:
+                    valid_mask = data.get("history_pad_mask")
+                if valid_mask is None:
+                    valid_mask = torch.ones(
+                        batch_size,
+                        data_horizon,
+                        dtype=torch.bool,
+                        device=per_frame_token.device,
+                    )
+                temporal_tokens.append(per_frame_token)
+                temporal_masks.append(valid_mask)
+
+                if modality not in self.memory_only_modalities:
+                    current_token = per_frame_token[:, -1]
+                    feats.append(current_token)
+                    feat_dict[modality] = current_token
+            else:
+                stem_token = stem.compute_latent(data[modality])
+                feats.append(stem_token)
+                feat_dict[modality] = stem_token
+
+        if temporal_tokens:
+            memory_token = self.temporal_memory(
+                temporal_tokens,
+                temporal_masks,
+            )
+            feats.append(memory_token)
+            feat_dict["temporal_memory"] = memory_token
 
         return feats, feat_dict
 
@@ -910,6 +976,7 @@ class HPT(Algo):
         self.camera_keys = {}
         self.proprio_keys = {}
         self.lang_keys = {}
+        self.history_action_keys = {}
 
         self.ot = kwargs.get("ot", False)
         self.freeze_repr = kwargs.get("freeze_repr", False)
@@ -949,6 +1016,7 @@ class HPT(Algo):
             self.camera_keys[embodiment_id] = []
             self.proprio_keys[embodiment_id] = []
             self.lang_keys[embodiment_id] = []
+            self.history_action_keys[embodiment_id] = []
             for key in data_schematic.keys_of_type("action_keys", embodiment_id):
                 if (
                     data_schematic.is_key_with_embodiment(key, embodiment_id)
@@ -964,6 +1032,11 @@ class HPT(Algo):
             for key in data_schematic.keys_of_type("lang_keys", embodiment_id):
                 if data_schematic.is_key_with_embodiment(key, embodiment_id):
                     self.lang_keys[embodiment_id].append(key)
+            for key in data_schematic.keys_of_type(
+                "history_action_keys", embodiment_id
+            ):
+                if data_schematic.is_key_with_embodiment(key, embodiment_id):
+                    self.history_action_keys[embodiment_id].append(key)
 
         model.finalize_modules()
 
@@ -997,7 +1070,7 @@ class HPT(Algo):
             processed_batch[embodiment_id] = {}
             for key, value in _batch.items():
                 key_name = self.data_schematic.zarr_key_to_keyname(key, embodiment_id)
-                if key is not None:
+                if key_name is not None:
                     processed_batch[embodiment_id][key_name] = value
 
             ac_key = self.ac_keys[embodiment_id]
@@ -1048,10 +1121,17 @@ class HPT(Algo):
             cam_keys = self.camera_keys[embodiment_id]
             proprio_keys = self.proprio_keys[embodiment_id]
             lang_keys = self.lang_keys[embodiment_id]
+            history_action_keys = self.history_action_keys[embodiment_id]
             ac_key = self.ac_keys[embodiment_id]
             aux_ac_keys = self.auxiliary_ac_keys.get(embodiment_name, [])
             data = self._robomimic_to_hpt_data(
-                _batch, cam_keys, proprio_keys, lang_keys, ac_key, aux_ac_keys
+                _batch,
+                cam_keys,
+                proprio_keys,
+                lang_keys,
+                ac_key,
+                aux_ac_keys,
+                history_action_keys,
             )
             hpt_batch = {
                 "domain": embodiment_name,  # readability on config side
@@ -1081,7 +1161,7 @@ class HPT(Algo):
         return predictions
 
     @override
-    def forward_eval(self, batch):
+    def forward_eval(self, batch, encoded_camera_features=None):
         """
         Compute forward pass and return network outputs in @predictions dict.
         Unnormalize data here.
@@ -1092,16 +1172,34 @@ class HPT(Algo):
             unnorm_preds (dict): {<embodiment_name>_<ac_key>: torch.Tensor (B, Seq, D)}
         """
         unnorm_preds = {}
+        encoded_camera_features = encoded_camera_features or {}
         for embodiment_id, _batch in batch.items():
             embodiment_name = get_embodiment(embodiment_id).lower()
             cam_keys = self.camera_keys[embodiment_id]
             proprio_keys = self.proprio_keys[embodiment_id]
             lang_keys = self.lang_keys[embodiment_id]
+            history_action_keys = self.history_action_keys[embodiment_id]
             ac_key = self.ac_keys[embodiment_id]
             aux_ac_keys = self.auxiliary_ac_keys.get(embodiment_name, [])
             data = self._robomimic_to_hpt_data(
-                _batch, cam_keys, proprio_keys, lang_keys, ac_key, aux_ac_keys
+                _batch,
+                cam_keys,
+                proprio_keys,
+                lang_keys,
+                ac_key,
+                aux_ac_keys,
+                history_action_keys,
             )
+            embodiment_encoded = encoded_camera_features.get(embodiment_id, {})
+            if embodiment_encoded:
+                unexpected = set(embodiment_encoded) - set(cam_keys)
+                if unexpected:
+                    raise ValueError(
+                        "Encoded camera features contain unexpected modalities: "
+                        f"{sorted(unexpected)}"
+                    )
+                data.update(embodiment_encoded)
+                data["_encoded_modalities"] = tuple(embodiment_encoded)
             hpt_batch = {
                 "domain": embodiment_name,  # readability on config side
                 "data": data,
@@ -1227,6 +1325,7 @@ class HPT(Algo):
                         self.lang_keys[embodiment_id],
                         ac_key,
                         self.auxiliary_ac_keys.get(embodiment_name, []),
+                        self.history_action_keys[embodiment_id],
                     ),
                 }
                 rkl_targets = []
@@ -1388,16 +1487,33 @@ class HPT(Algo):
         )
 
     def _robomimic_to_hpt_data(
-        self, batch, cam_keys, proprio_keys, lang_keys, ac_key, aux_ac_keys=[]
+        self,
+        batch,
+        cam_keys,
+        proprio_keys,
+        lang_keys,
+        ac_key,
+        aux_ac_keys=None,
+        history_action_keys=None,
     ):
         """
         helper method that returns data in the format required for the HPT model
         """
         data = {}
+        aux_ac_keys = aux_ac_keys or []
+        history_action_keys = history_action_keys or []
 
         for key in proprio_keys:
             if key in batch:
-                data[f"state_{key}"] = batch[key].unsqueeze(1)
+                value = batch[key]
+                if value.ndim == 2:
+                    value = value.unsqueeze(1)
+                elif value.ndim != 3:
+                    raise ValueError(
+                        f"Proprio key '{key}' expects [B, D] or [B, T, D], "
+                        f"got {tuple(value.shape)}"
+                    )
+                data[f"state_{key}"] = value
 
         for key in cam_keys:
             if key in batch:
@@ -1408,7 +1524,25 @@ class HPT(Algo):
                     elif self.eval_image_augs and key in self.encoders:
                         _data = self.eval_image_augs(_data)
 
-                data[key] = _data.unsqueeze(1).unsqueeze(1)
+                if _data.ndim == 4:
+                    data[key] = _data.unsqueeze(1).unsqueeze(1)
+                elif _data.ndim == 5:
+                    data[key] = _data.unsqueeze(2)
+                else:
+                    raise ValueError(
+                        f"Camera key '{key}' expects [B, C, H, W] or "
+                        f"[B, T, C, H, W], got {tuple(_data.shape)}"
+                    )
+
+        for key in history_action_keys:
+            if key in batch:
+                value = batch[key]
+                if value.ndim != 3:
+                    raise ValueError(
+                        f"History action key '{key}' expects [B, T, D], "
+                        f"got {tuple(value.shape)}"
+                    )
+                data[f"history_action_{key}"] = value
 
         for key in lang_keys:
             if key in batch:
@@ -1417,6 +1551,9 @@ class HPT(Algo):
         data["is_6dof"] = self.is_6dof
         data["pad_mask"] = batch["pad_mask"]
         data["embodiment"] = batch["embodiment"]
+        for mask_key in ("history_pad_mask", "history_action_pad_mask"):
+            if mask_key in batch:
+                data[mask_key] = batch[mask_key].to(dtype=torch.bool)
 
         for aux_ac_key in aux_ac_keys:
             data[aux_ac_key] = batch[aux_ac_key]

@@ -45,8 +45,8 @@ DEFAULT_TOP_CAMERA = "4"
 DEFAULT_WRIST_CAMERA = "6"
 DEFAULT_TOP_CAMERA_KEY = "observation.images.top"
 DEFAULT_WRIST_CAMERA_KEY = "observation.images.right"
-DEFAULT_QUERY_FREQUENCY = 30
-DEFAULT_RESAMPLED_ACTION_LEN = 45
+DEFAULT_QUERY_FREQUENCY = 5
+DEFAULT_RESAMPLED_ACTION_LEN = 30
 JOINT_LOAD_RAW_KEY = "observations.state.joint_load"
 
 
@@ -334,6 +334,8 @@ def rollout_start_record(
             "policy_requires_wrist_image": bool(policy.requires_wrist_image),
             "policy_expected_proprio_keys": list(policy.expected_proprio_keys),
             "policy_extra_raw_state_keys": list(policy.extra_raw_state_keys),
+            "policy_uses_temporal_history": bool(policy.uses_temporal_history),
+            "policy_history_horizon": int(policy.history_horizon),
         }
     )
     return record
@@ -362,6 +364,24 @@ def policy_extra_raw_states_from_observation(
             "Enable PingTi force proxy / Present_Load collection."
         )
     return {JOINT_LOAD_RAW_KEY: load}
+
+
+def sent_joint_action(
+    sent: dict[str, Any],
+    fallback: np.ndarray,
+) -> tuple[np.ndarray, str]:
+    """Recover the command accepted by the robot API for causal history."""
+    fallback = np.asarray(fallback, dtype=np.float64)
+    action_keys = [
+        *[f"{name}.pos" for name in PINGTI_ARM_JOINT_NAMES],
+        f"{GRIPPER_NAME}.pos",
+    ]
+    if isinstance(sent, dict) and all(key in sent for key in action_keys):
+        return (
+            np.asarray([float(sent[key]) for key in action_keys], dtype=np.float64),
+            "robot_send_result",
+        )
+    return fallback.copy(), "safe_target_fallback"
 
 
 def run(args: argparse.Namespace) -> None:
@@ -439,6 +459,11 @@ def run(args: argparse.Namespace) -> None:
         f"[pingti] frequency={args.frequency} query_frequency={args.query_frequency} "
         f"resampled_action_len={args.resampled_action_len} blend_steps={args.rollout_blend_steps}"
     )
+    print(
+        f"[pingti] temporal_history={policy.uses_temporal_history} "
+        f"history_horizon={policy.history_horizon} "
+        "history_encoder=sync-per-observation"
+    )
     if args.max_ee_delta_m is not None or args.max_ik_pos_error_m is not None:
         print("[pingti] NOTE: EE/IK safety args are accepted for SO100 command compatibility but ignored for joint rollout.")
     print(f"[pingti] log_jsonl: {log_path}")
@@ -447,6 +472,7 @@ def run(args: argparse.Namespace) -> None:
         print("[pingti] motors are disabled; add --enable-motors to send commands")
 
     source.connect(calibrate=args.calibrate)
+    policy.reset_history()
     last_safe_target: np.ndarray | None = None
     try:
         if args.warmup_iters > 0:
@@ -454,17 +480,29 @@ def run(args: argparse.Namespace) -> None:
             warm_state = current_joint_pos_from_observation(warm_obs)
             warm_extra_raw_states = policy_extra_raw_states_from_observation(policy, warm_obs)
             start = time.perf_counter()
-            for _ in range(args.warmup_iters):
-                _ = policy.predict(
+            if policy.uses_temporal_history:
+                policy.record_observation(
                     warm_obs["image"],
                     warm_state,
                     warm_extra_raw_states,
                     wrist_image=warm_obs.get("wrist_image"),
                 )
+                for _ in range(args.warmup_iters):
+                    _ = policy.predict_from_history()
+            else:
+                for _ in range(args.warmup_iters):
+                    _ = policy.predict(
+                        warm_obs["image"],
+                        warm_state,
+                        warm_extra_raw_states,
+                        wrist_image=warm_obs.get("wrist_image"),
+                    )
             print(
                 f"[pingti] warmed policy with {args.warmup_iters} iterations "
                 f"in {(time.perf_counter() - start) * 1000.0:.1f} ms"
             )
+            # Warm-up frames and dummy history must not leak into the episode.
+            policy.reset_history()
 
         with JsonlLogger(log_path) as logger, AsyncDualVideoRecorder(
             top_video_path,
@@ -496,6 +534,17 @@ def run(args: argparse.Namespace) -> None:
                 current_joint_pos = current_joint_pos_from_observation(obs).astype(np.float64)
                 current_joint_load = joint_load_from_observation(obs)
                 extra_raw_states = policy_extra_raw_states_from_observation(policy, obs)
+                if policy.uses_temporal_history:
+                    history_encode_t = timed(
+                        lambda: policy.record_observation(
+                            obs["image"],
+                            current_joint_pos,
+                            extra_raw_states,
+                            wrist_image=obs.get("wrist_image"),
+                            timestamp=time.monotonic(),
+                        )
+                    )
+                    record["history_encode_ms"] = history_encode_t.ms
                 video_enqueued = video_recorder.enqueue(step, obs["image"], obs.get("wrist_image"))
                 record.update(
                     {
@@ -515,14 +564,17 @@ def run(args: argparse.Namespace) -> None:
 
                 should_query = step % args.query_frequency == 0 or not action_queue
                 if should_query:
-                    infer_t = timed(
-                        lambda: policy.predict(
-                            obs["image"],
-                            current_joint_pos,
-                            extra_raw_states,
-                            wrist_image=obs.get("wrist_image"),
+                    if policy.uses_temporal_history:
+                        infer_t = timed(policy.predict_from_history)
+                    else:
+                        infer_t = timed(
+                            lambda: policy.predict(
+                                obs["image"],
+                                current_joint_pos,
+                                extra_raw_states,
+                                wrist_image=obs.get("wrist_image"),
+                            )
                         )
-                    )
                     prediction = infer_t.value
                     if args.resampled_action_len > 0:
                         action_chunk = resample_action_chunk(
@@ -599,6 +651,14 @@ def run(args: argparse.Namespace) -> None:
                 else:
                     sent = source.send(safe_target)
                 record["sent_action"] = sent
+                if policy.uses_temporal_history:
+                    executed_action, executed_action_source = sent_joint_action(
+                        sent,
+                        safe_target,
+                    )
+                    policy.record_executed_action(executed_action)
+                    record["history_action"] = executed_action.tolist()
+                    record["history_action_source"] = executed_action_source
                 record["loop_ms"] = (time.perf_counter() - loop_start) * 1000.0
                 logger.write(record)
 

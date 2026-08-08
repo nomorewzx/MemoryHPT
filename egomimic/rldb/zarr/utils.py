@@ -73,6 +73,9 @@ class DataSchematic(object):
                         "key_name": key_name,
                         "key_type": key_info["key_type"],
                         "zarr_key": key_info["zarr_key"],
+                        "normalization_source": key_info.get(
+                            "normalization_source"
+                        ),
                         "shape": None,
                         "embodiment": embodiment_id,
                     }
@@ -502,16 +505,27 @@ class DataSchematic(object):
         for key, tensor in data.items():
             if key in self.keys_of_type(
                 "proprio_keys", embodiment
-            ) or key in self.keys_of_type("action_keys", embodiment):
+            ) or key in self.keys_of_type(
+                "action_keys", embodiment
+            ) or key in self.keys_of_type("history_action_keys", embodiment):
+                row = self.df[
+                    (self.df["key_name"] == key)
+                    & (self.df["embodiment"] == embodiment)
+                ]
+                normalization_source = row.iloc[0].get("normalization_source")
+                if pd.isna(normalization_source):
+                    normalization_source = key
                 if (
                     embodiment not in self.norm_stats
-                    or key not in self.norm_stats[embodiment]
+                    or normalization_source not in self.norm_stats[embodiment]
                 ):
                     raise ValueError(
-                        f"Missing normalization stats for key {key} and embodiment {embodiment}."
+                        "Missing normalization stats for key "
+                        f"{normalization_source} (requested by {key}) and "
+                        f"embodiment {embodiment}."
                     )
 
-                stats = self.norm_stats[embodiment][key]
+                stats = self.norm_stats[embodiment][normalization_source]
                 if self.norm_mode == "zscore":
                     mean = torch.as_tensor(
                         stats["mean"], device=tensor.device, dtype=torch.float32
@@ -564,16 +578,27 @@ class DataSchematic(object):
         for key, tensor in data.items():
             if key in self.keys_of_type(
                 "proprio_keys", embodiment
-            ) or key in self.keys_of_type("action_keys", embodiment):
+            ) or key in self.keys_of_type(
+                "action_keys", embodiment
+            ) or key in self.keys_of_type("history_action_keys", embodiment):
+                row = self.df[
+                    (self.df["key_name"] == key)
+                    & (self.df["embodiment"] == embodiment)
+                ]
+                normalization_source = row.iloc[0].get("normalization_source")
+                if pd.isna(normalization_source):
+                    normalization_source = key
                 if (
                     embodiment not in self.norm_stats
-                    or key not in self.norm_stats[embodiment]
+                    or normalization_source not in self.norm_stats[embodiment]
                 ):
                     raise ValueError(
-                        f"Missing normalization stats for key {key} and embodiment {embodiment}."
+                        "Missing normalization stats for key "
+                        f"{normalization_source} (requested by {key}) and "
+                        f"embodiment {embodiment}."
                     )
 
-                stats = self.norm_stats[embodiment][key]
+                stats = self.norm_stats[embodiment][normalization_source]
                 if self.norm_mode == "zscore":
                     mean = torch.as_tensor(
                         stats["mean"], device=tensor.device, dtype=torch.float32
