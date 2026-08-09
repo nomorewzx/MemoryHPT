@@ -102,6 +102,7 @@ class So100SingleArm(Embodiment):
         ] = "camera_frame_ypr",
         history_horizon: int = 1,
         include_action_history: bool = False,
+        history_modalities: list[str] | tuple[str, ...] | None = None,
     ):
         if history_horizon < 1:
             raise ValueError(
@@ -110,6 +111,10 @@ class So100SingleArm(Embodiment):
         if include_action_history and history_horizon == 1:
             raise ValueError(
                 "include_action_history requires history_horizon > 1"
+            )
+        if history_modalities is not None and history_horizon == 1:
+            raise ValueError(
+                "history_modalities requires history_horizon > 1"
             )
         if keymap_mode not in {
             "camera_frame_ypr",
@@ -163,14 +168,43 @@ class So100SingleArm(Embodiment):
                 }
 
             if history_horizon > 1:
-                observation_keys = [
-                    cls.VIZ_IMAGE_KEY,
-                    "obs_joint_pos",
-                ]
+                observation_keys_by_modality = {
+                    "camera": [cls.VIZ_IMAGE_KEY],
+                    "joint_pos": ["obs_joint_pos"],
+                }
                 if keymap_mode in {"joint_dual_camera", "joint_load_dual_camera"}:
-                    observation_keys.append("observations.images.front_img_2")
+                    observation_keys_by_modality["camera"].append(
+                        "observations.images.front_img_2"
+                    )
                 if keymap_mode in {"joint_load", "joint_load_dual_camera"}:
-                    observation_keys.append("obs_joint_load")
+                    observation_keys_by_modality["joint_load"] = [
+                        "obs_joint_load"
+                    ]
+
+                available_modalities = set(observation_keys_by_modality)
+                selected_modalities = (
+                    available_modalities
+                    if history_modalities is None
+                    else set(history_modalities)
+                )
+                unknown_modalities = selected_modalities - available_modalities
+                if unknown_modalities:
+                    raise ValueError(
+                        "Unsupported history modalities for "
+                        f"mode={keymap_mode!r}: {sorted(unknown_modalities)}. "
+                        f"Available: {sorted(available_modalities)}"
+                    )
+                if not selected_modalities:
+                    raise ValueError(
+                        "history_modalities must select at least one modality"
+                    )
+
+                observation_keys = [
+                    key
+                    for modality in observation_keys_by_modality
+                    if modality in selected_modalities
+                    for key in observation_keys_by_modality[modality]
+                ]
 
                 for key in observation_keys:
                     keymap[key].update(

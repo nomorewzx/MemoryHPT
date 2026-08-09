@@ -387,8 +387,31 @@ class SO100HPTPolicy:
             )
             for key in self.history_action_keys
         ]
+        temporal_modalities = getattr(
+            self.policy_model, "temporal_modalities", None
+        )
+        self.history_proprio_keys = (
+            set(self.expected_proprio_keys)
+            if temporal_modalities is None
+            else {
+                key
+                for key in self.expected_proprio_keys
+                if f"state_{key}" in temporal_modalities
+            }
+        )
+        self.history_camera_keys = (
+            set(self.expected_camera_keys)
+            if temporal_modalities is None
+            else {
+                key
+                for key in self.expected_camera_keys
+                if key in temporal_modalities
+            }
+        )
         self.history_actions_enabled = bool(
-            self.uses_temporal_history and use_history_actions
+            self.uses_temporal_history
+            and use_history_actions
+            and self.history_action_keys
         )
         self._observation_history: deque[dict[str, Any]] = deque(
             maxlen=self.history_horizon
@@ -430,6 +453,8 @@ class SO100HPTPolicy:
             f"extra_raw_state_keys={self.extra_raw_state_keys}"
             f" temporal_history={self.uses_temporal_history}"
             f" history_horizon={self.history_horizon}"
+            f" history_cameras={sorted(self.history_camera_keys)}"
+            f" history_proprio={sorted(self.history_proprio_keys)}"
             f" history_actions_enabled={self.history_actions_enabled}"
         )
 
@@ -584,15 +609,24 @@ class SO100HPTPolicy:
             self.raw_action_key: torch.from_numpy(dummy_actions).unsqueeze(0),
             "history_pad_mask": torch.from_numpy(observation_mask).unsqueeze(0),
         }
-        for raw_key in self.expected_raw_proprio_keys.values():
-            values = np.stack(
-                [
-                    observation["raw_states"][raw_key]
-                    for observation in padded_observations
-                ],
-                axis=0,
-            )
-            raw_sample[raw_key] = torch.from_numpy(values).unsqueeze(0)
+        history_proprio_keys = getattr(
+            self,
+            "history_proprio_keys",
+            set(self.expected_raw_proprio_keys),
+        )
+        for key, raw_key in self.expected_raw_proprio_keys.items():
+            if key in history_proprio_keys:
+                values = np.stack(
+                    [
+                        observation["raw_states"][raw_key]
+                        for observation in padded_observations
+                    ],
+                    axis=0,
+                )
+                raw_sample[raw_key] = torch.from_numpy(values).unsqueeze(0)
+            else:
+                latest_value = padded_observations[-1]["raw_states"][raw_key]
+                raw_sample[raw_key] = torch.from_numpy(latest_value).unsqueeze(0)
 
         if self.history_actions_enabled:
             actions = list(self._executed_action_history)
@@ -618,14 +652,24 @@ class SO100HPTPolicy:
             ).unsqueeze(0)
 
         encoded_cameras = {}
+        history_camera_keys = getattr(
+            self,
+            "history_camera_keys",
+            set(self.expected_camera_keys),
+        )
         for camera_key in self.expected_camera_keys:
-            encoded_cameras[camera_key] = torch.cat(
-                [
-                    observation["encoded_cameras"][camera_key]
-                    for observation in padded_observations
-                ],
-                dim=1,
-            )
+            if camera_key in history_camera_keys:
+                encoded_cameras[camera_key] = torch.cat(
+                    [
+                        observation["encoded_cameras"][camera_key]
+                        for observation in padded_observations
+                    ],
+                    dim=1,
+                )
+            else:
+                encoded_cameras[camera_key] = padded_observations[-1][
+                    "encoded_cameras"
+                ][camera_key]
         return {self.embodiment_name: raw_sample}, encoded_cameras
 
     @staticmethod

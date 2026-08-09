@@ -278,3 +278,48 @@ def test_so100_joint_history_is_left_padded_and_causally_aligned(
         expected_previous_commands,
         atol=1e-6,
     )
+
+
+def test_so100_camera_only_history_keeps_proprio_current_only(
+    tmp_path: Path,
+) -> None:
+    _write_so100_zarr(tmp_path)
+    resolver = LocalEpisodeResolver(
+        folder_path=tmp_path,
+        key_map=So100SingleArm.get_keymap(
+            mode="joint_load_dual_camera",
+            history_horizon=4,
+            history_modalities=["camera"],
+            include_action_history=False,
+        ),
+        transform_list=So100SingleArm.get_transform_list(
+            mode="joint_load_dual_camera",
+            chunk_length=8,
+            include_action_history=False,
+        ),
+    )
+    dataset = MultiDataset._from_resolver(
+        resolver=resolver,
+        filters=DatasetFilter(),
+        mode="total",
+        valid_ratio=0.0,
+    )
+
+    sample = dataset[3]
+    assert tuple(sample["observations.images.front_img_1"].shape) == (
+        4,
+        3,
+        12,
+        16,
+    )
+    assert tuple(sample["observations.images.front_img_2"].shape) == (
+        4,
+        3,
+        12,
+        16,
+    )
+    assert tuple(sample["observations.state.joint_pos"].shape) == (6,)
+    assert tuple(sample["observations.state.joint_load"].shape) == (6,)
+    assert "observations.history.actions_joint" not in sample
+    assert "history_action_pad_mask" not in sample
+    assert sample["history_pad_mask"].tolist() == [True, True, True, True]

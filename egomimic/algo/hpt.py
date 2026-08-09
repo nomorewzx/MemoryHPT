@@ -149,11 +149,24 @@ class HPTModel(nn.Module):
         self.memory_only_modalities = set(
             temporal_memory.get("memory_only_modalities", [])
         )
+        configured_temporal_modalities = temporal_memory.get(
+            "temporal_modalities"
+        )
+        self.temporal_modalities = (
+            None
+            if configured_temporal_modalities is None
+            else set(configured_temporal_modalities)
+        )
         if self.temporal_memory_enabled:
             memory_kwargs = {
                 key: value
                 for key, value in temporal_memory.items()
-                if key not in {"enabled", "memory_only_modalities"}
+                if key
+                not in {
+                    "enabled",
+                    "memory_only_modalities",
+                    "temporal_modalities",
+                }
             }
             self.temporal_memory = TemporalMemory(
                 embed_dim=embed_dim,
@@ -412,6 +425,18 @@ class HPTModel(nn.Module):
 
             data_shape = data[modality].shape
             data_horizon = data_shape[1]
+            if (
+                self.temporal_memory_enabled
+                and data_horizon > 1
+                and self.temporal_modalities is not None
+                and modality not in self.temporal_modalities
+            ):
+                # Some rollout paths keep an observation cache for every
+                # proprioceptive key.  A modality excluded by an ablation must
+                # remain current-only even if a caller supplies a sequence.
+                data[modality] = data[modality][:, -1:]
+                data_shape = data[modality].shape
+                data_horizon = 1
             horizon = data_horizon
 
             if (

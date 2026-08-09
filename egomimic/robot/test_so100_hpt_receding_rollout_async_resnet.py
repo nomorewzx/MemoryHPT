@@ -124,6 +124,61 @@ class ObservationOnlyHistoryCompatibilityTest(unittest.TestCase):
         )
         self.assertEqual(tuple(encoded_cameras["front_img_1"].shape[:2]), (1, 4))
 
+    def test_camera_only_history_keeps_proprio_current_only(self):
+        policy = SO100HPTPolicy.__new__(SO100HPTPolicy)
+        policy.uses_temporal_history = True
+        policy.history_actions_enabled = False
+        policy.history_horizon = 4
+        policy.action_horizon = 100
+        policy.action_dim = 6
+        policy.embodiment_name = "so100_singlearm"
+        policy.raw_state_key = "observations.state.joint_pos"
+        policy.raw_action_key = "actions_joint"
+        policy.expected_raw_proprio_keys = {
+            "joint_pos": "observations.state.joint_pos",
+            "joint_load": "observations.state.joint_load",
+        }
+        policy.expected_camera_keys = ["front_img_1", "front_img_2"]
+        policy.history_proprio_keys = set()
+        policy.history_camera_keys = {"front_img_1", "front_img_2"}
+        policy.history_raw_action_keys = []
+        policy._executed_action_history = deque(maxlen=4)
+        encoded = torch.zeros(1, 1, 1, 2, 3)
+        policy._observation_history = deque(
+            [
+                {
+                    "encoded_cameras": {
+                        "front_img_1": encoded,
+                        "front_img_2": encoded,
+                    },
+                    "raw_states": {
+                        "observations.state.joint_pos": np.ones(
+                            6, dtype=np.float32
+                        ),
+                        "observations.state.joint_load": np.full(
+                            6, 2.0, dtype=np.float32
+                        ),
+                    },
+                    "timestamp": 1.0,
+                }
+            ],
+            maxlen=4,
+        )
+
+        raw_batch, encoded_cameras = policy._history_inputs()
+        sample = raw_batch["so100_singlearm"]
+
+        self.assertEqual(
+            tuple(sample["observations.state.joint_pos"].shape),
+            (1, 6),
+        )
+        self.assertEqual(
+            tuple(sample["observations.state.joint_load"].shape),
+            (1, 6),
+        )
+        self.assertNotIn("history_action_pad_mask", sample)
+        self.assertEqual(tuple(encoded_cameras["front_img_1"].shape[:2]), (1, 4))
+
 
 if __name__ == "__main__":
     unittest.main()
