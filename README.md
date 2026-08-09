@@ -48,11 +48,13 @@ Download the AWS cli
  ./aws/install -i ~/aws-cli -b ~/bin
 ```
 
-Set up your AWS keys to access our cloud storage
+Set up your own AWS credentials to access the configured cloud storage. Never
+commit an AccessKey ID or secret to the repository.
+
 ```
 aws configure
-AccessKeyId: AKIAYDKH4BNCAYHE5NG2
-SecretAccessKey: rGjT6NSh55YiB9MC9EyNGpVy8qcaTn4i19OmkhRW
+AccessKeyId: <YOUR_ACCESS_KEY_ID>
+SecretAccessKey: <YOUR_SECRET_ACCESS_KEY>
 Default region name: us-east-2
 Default output format:
 ./egomimic/utils/aws/setup_secret.sh
@@ -63,6 +65,11 @@ Default output format:
 ### Other Settings
 Set `git config --global submodule.recurse true` if you want `git pull` to automatically update the submodule as well.
 Set your wandb project in ``egomimic/hydra_configs/logger/wandb.yaml``
+
+## MemoryHPT cloud training
+
+- [Vast.ai + Aliyun OSS + Supervisor runbook](./docs/vast_training_operations.md)
+- [Episode-wise Zarr transfer through Aliyun OSS](./docs/oss_zarr_episode_transfer.md)
 
 ## Submitit modification
 For the integrated hydra submitit plugin to work, make the following modification...
