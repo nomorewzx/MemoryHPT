@@ -1217,6 +1217,7 @@ class ZarrDataset(torch.utils.data.Dataset):
             key_type = key_spec.get("key_type", None)
             horizon = key_spec.get("horizon", None)
             past_horizon = key_spec.get("past_horizon", None)
+            past_stride = int(key_spec.get("past_stride", 1))
 
             if key_type == "annotation_keys":
                 data[k] = self._annotation_text_for_frame(idx)
@@ -1226,12 +1227,22 @@ class ZarrDataset(torch.utils.data.Dataset):
                 raise ValueError(
                     f"Key '{k}' cannot define both horizon and past_horizon"
                 )
+            if past_stride < 1:
+                raise ValueError(
+                    f"Key '{k}' has invalid past_stride={past_stride}; "
+                    "expected a positive integer"
+                )
+            if past_horizon is None and past_stride != 1:
+                raise ValueError(
+                    f"Key '{k}' defines past_stride without past_horizon"
+                )
 
             if past_horizon is not None:
                 offset = int(key_spec.get("offset", 0))
                 requested_end = idx + offset + 1
                 end_idx = max(0, min(requested_end, self.total_frames))
-                start_idx = max(0, end_idx - int(past_horizon))
+                history_span = 1 + (int(past_horizon) - 1) * past_stride
+                start_idx = max(0, end_idx - history_span)
                 read_interval = (start_idx, end_idx)
             elif horizon is not None:
                 end_idx = min(idx + horizon, self.total_frames)
@@ -1242,6 +1253,13 @@ class ZarrDataset(torch.utils.data.Dataset):
             raw_data = self.episode_reader.read(read_dict)
             if past_horizon is not None:
                 zarr_array = self.episode_reader._store[zarr_key]
+                if past_stride > 1:
+                    # Anchor strided history at the latest causal frame.  For
+                    # horizon=8, stride=2 this selects t-14, ..., t-2, t,
+                    # equivalent to reversing with [::-2] and restoring order.
+                    raw_data[zarr_key] = raw_data[zarr_key][
+                        ::-past_stride
+                    ][::-1]
                 raw_data[zarr_key], valid_mask = self._left_pad_sequence(
                     raw_data[zarr_key],
                     int(past_horizon),

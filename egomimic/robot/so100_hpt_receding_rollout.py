@@ -376,6 +376,18 @@ class SO100HPTPolicy:
             if self.uses_temporal_history
             else 1
         )
+        self.history_stride = (
+            int(getattr(temporal_memory, "history_stride", 1))
+            if self.uses_temporal_history
+            else 1
+        )
+        if self.history_stride < 1:
+            raise ValueError(
+                f"Checkpoint history_stride must be positive, got {self.history_stride}"
+            )
+        self.history_buffer_horizon = (
+            1 + (self.history_horizon - 1) * self.history_stride
+        )
         self.history_action_keys = list(
             getattr(self.wrapper.model, "history_action_keys", {}).get(
                 self.embodiment_id, []
@@ -414,10 +426,10 @@ class SO100HPTPolicy:
             and self.history_action_keys
         )
         self._observation_history: deque[dict[str, Any]] = deque(
-            maxlen=self.history_horizon
+            maxlen=self.history_buffer_horizon
         )
         self._executed_action_history: deque[np.ndarray] = deque(
-            maxlen=self.history_horizon
+            maxlen=self.history_buffer_horizon
         )
 
         if action_horizon is None:
@@ -453,6 +465,8 @@ class SO100HPTPolicy:
             f"extra_raw_state_keys={self.extra_raw_state_keys}"
             f" temporal_history={self.uses_temporal_history}"
             f" history_horizon={self.history_horizon}"
+            f" history_stride={self.history_stride}"
+            f" history_buffer_horizon={self.history_buffer_horizon}"
             f" history_cameras={sorted(self.history_camera_keys)}"
             f" history_proprio={sorted(self.history_proprio_keys)}"
             f" history_actions_enabled={self.history_actions_enabled}"
@@ -487,6 +501,11 @@ class SO100HPTPolicy:
     def reset_history(self) -> None:
         self._observation_history.clear()
         self._executed_action_history.clear()
+
+    def _sample_history(self, values: deque | list) -> list:
+        """Return latest-anchored causal samples in chronological order."""
+        sampled = list(values)[::-self.history_stride][: self.history_horizon]
+        return sampled[::-1]
 
     def _camera_tensors(
         self,
@@ -591,7 +610,7 @@ class SO100HPTPolicy:
                 "predict_from_history()."
             )
 
-        observations = list(self._observation_history)
+        observations = self._sample_history(self._observation_history)
         obs_pad = self.history_horizon - len(observations)
         padded_observations = [observations[0]] * obs_pad + observations
         observation_mask = np.asarray(
@@ -629,7 +648,7 @@ class SO100HPTPolicy:
                 raw_sample[raw_key] = torch.from_numpy(latest_value).unsqueeze(0)
 
         if self.history_actions_enabled:
-            actions = list(self._executed_action_history)
+            actions = self._sample_history(self._executed_action_history)
             action_pad = self.history_horizon - len(actions)
             padded_actions = [
                 np.zeros(self.action_dim, dtype=np.float32)
@@ -1729,6 +1748,10 @@ def rollout_start_record(
         policy.uses_temporal_history
     )
     record["policy_history_horizon"] = int(policy.history_horizon)
+    record["policy_history_stride"] = int(policy.history_stride)
+    record["policy_history_buffer_horizon"] = int(
+        policy.history_buffer_horizon
+    )
     record["policy_history_actions_enabled"] = bool(
         policy.history_actions_enabled
     )

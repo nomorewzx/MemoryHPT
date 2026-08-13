@@ -70,6 +70,7 @@ class TemporalMemory(nn.Module):
         *,
         embed_dim: int,
         history_horizon: int = 16,
+        history_stride: int = 1,
         num_memory_tokens: int = 16,
         num_layers: int = 2,
         num_heads: int = 8,
@@ -81,6 +82,8 @@ class TemporalMemory(nn.Module):
         super().__init__()
         if history_horizon < 1:
             raise ValueError("history_horizon must be positive")
+        if history_stride < 1:
+            raise ValueError("history_stride must be positive")
         if num_memory_tokens < 1:
             raise ValueError("num_memory_tokens must be positive")
         if max_modalities < 1:
@@ -88,6 +91,9 @@ class TemporalMemory(nn.Module):
 
         dim_head = dim_head or embed_dim // num_heads
         self.history_horizon = int(history_horizon)
+        # Stored in the module/checkpoint schema so rollout reconstructs the
+        # same temporal sampling used by the training dataset.
+        self.history_stride = int(history_stride)
         self.max_modalities = int(max_modalities)
         self.latents = nn.Parameter(
             torch.randn(1, num_memory_tokens, embed_dim) * 0.02

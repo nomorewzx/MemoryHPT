@@ -336,6 +336,10 @@ def rollout_start_record(
             "policy_extra_raw_state_keys": list(policy.extra_raw_state_keys),
             "policy_uses_temporal_history": bool(policy.uses_temporal_history),
             "policy_history_horizon": int(policy.history_horizon),
+            "policy_history_stride": int(policy.history_stride),
+            "policy_history_buffer_horizon": int(
+                policy.history_buffer_horizon
+            ),
         }
     )
     return record

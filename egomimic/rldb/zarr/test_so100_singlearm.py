@@ -323,3 +323,48 @@ def test_so100_camera_only_history_keeps_proprio_current_only(
     assert "observations.history.actions_joint" not in sample
     assert "history_action_pad_mask" not in sample
     assert sample["history_pad_mask"].tolist() == [True, True, True, True]
+
+
+def test_so100_strided_history_is_latest_anchored(tmp_path: Path) -> None:
+    _write_so100_zarr(tmp_path)
+    resolver = LocalEpisodeResolver(
+        folder_path=tmp_path,
+        key_map=So100SingleArm.get_keymap(
+            mode="joint_load_dual_camera",
+            history_horizon=3,
+            history_stride=2,
+            history_modalities=["camera"],
+            include_action_history=False,
+        ),
+        transform_list=So100SingleArm.get_transform_list(
+            mode="joint_load_dual_camera",
+            chunk_length=8,
+            include_action_history=False,
+        ),
+    )
+    dataset = MultiDataset._from_resolver(
+        resolver=resolver,
+        filters=DatasetFilter(),
+        mode="total",
+        valid_ratio=0.0,
+    )
+
+    # At t=4, latest-anchored stride 2 selects frames [0, 2, 4].
+    last = dataset[4]
+    assert last["history_pad_mask"].tolist() == [True, True, True]
+    front = last["observations.images.front_img_1"]
+    assert tuple(front.shape) == (3, 3, 12, 16)
+    np.testing.assert_allclose(
+        front[:, 2].mean(dim=(1, 2)).numpy(),
+        np.array([0.0, 40.0, 80.0], dtype=np.float32) / 255.0,
+        atol=2.0 / 255.0,
+    )
+
+    # At t=1, the only valid latest-anchored sample is frame 1; the two
+    # unavailable earlier samples are repeat-first padding and stay masked.
+    early = dataset[1]
+    assert early["history_pad_mask"].tolist() == [False, False, True]
+    assert torch.equal(
+        early["observations.images.front_img_1"][0],
+        early["observations.images.front_img_1"][-1],
+    )

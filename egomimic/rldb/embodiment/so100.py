@@ -101,12 +101,21 @@ class So100SingleArm(Embodiment):
             "joint_load_dual_camera",
         ] = "camera_frame_ypr",
         history_horizon: int = 1,
+        history_stride: int = 1,
         include_action_history: bool = False,
         history_modalities: list[str] | tuple[str, ...] | None = None,
     ):
         if history_horizon < 1:
             raise ValueError(
                 f"history_horizon must be at least 1, got {history_horizon}"
+            )
+        if history_stride < 1:
+            raise ValueError(
+                f"history_stride must be at least 1, got {history_stride}"
+            )
+        if history_horizon == 1 and history_stride != 1:
+            raise ValueError(
+                "history_stride only applies when history_horizon > 1"
             )
         if include_action_history and history_horizon == 1:
             raise ValueError(
@@ -210,6 +219,7 @@ class So100SingleArm(Embodiment):
                     keymap[key].update(
                         {
                             "past_horizon": history_horizon,
+                            "past_stride": history_stride,
                             "pad_mode": "repeat_first",
                             "mask_key": "history_pad_mask",
                         }
@@ -220,6 +230,7 @@ class So100SingleArm(Embodiment):
                         "key_type": "history_action_keys",
                         "zarr_key": "cmd_joint_pos",
                         "past_horizon": history_horizon,
+                        "past_stride": history_stride,
                         # At decision time t, only commands through t - 1 are
                         # part of the causal history.
                         "offset": -1,
