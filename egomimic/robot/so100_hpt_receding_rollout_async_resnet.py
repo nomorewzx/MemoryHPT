@@ -84,6 +84,7 @@ class AsyncObservationEncoder:
         callback: Callable[[ObservationPacket], None],
         *,
         queue_size: int,
+        worker_name: str = "so100-history-resnet-worker",
     ) -> None:
         if queue_size < 1:
             raise ValueError("async ResNet queue size must be positive")
@@ -94,7 +95,7 @@ class AsyncObservationEncoder:
         self._condition = threading.Condition()
         self._thread = threading.Thread(
             target=self._worker,
-            name="so100-history-resnet-worker",
+            name=worker_name,
             daemon=True,
         )
         self._next_sequence = 0
@@ -244,6 +245,9 @@ class AsyncResNetSO100HPTPolicy(SyncSO100HPTPolicy):
 
     async_config = AsyncResNetConfig()
     live_instances: list["AsyncResNetSO100HPTPolicy"] = []
+    history_encoder_name = "async-resnet-per-observation"
+    log_prefix = "[so100-async-resnet]"
+    worker_name = "so100-history-resnet-worker"
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -256,16 +260,17 @@ class AsyncResNetSO100HPTPolicy(SyncSO100HPTPolicy):
             self._async_encoder = AsyncObservationEncoder(
                 self._encode_packet,
                 queue_size=self.async_config.queue_size,
+                worker_name=self.worker_name,
             )
             print(
-                "[so100-async-resnet] enabled "
+                f"{self.log_prefix} enabled "
                 f"queue_size={self.async_config.queue_size} "
                 f"query_timeout_s={self.async_config.query_timeout_s:.2f} "
                 f"copy_images={self.async_config.copy_images}"
             )
         else:
             print(
-                "[so100-async-resnet] checkpoint has no TemporalMemory; "
+                f"{self.log_prefix} checkpoint has no TemporalMemory; "
                 "using unchanged current-only inference path"
             )
         self.live_instances.append(self)
@@ -372,11 +377,11 @@ class AsyncResNetSO100HPTPolicy(SyncSO100HPTPolicy):
         self._closed = True
         if self._async_encoder is not None:
             self._async_encoder.close()
-        print(f"[so100-async-resnet] summary={self.async_summary()}")
+        print(f"{self.log_prefix} summary={self.async_summary()}")
 
 
 def _async_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument(
         "--async-resnet-queue-size",
         type=int,
@@ -453,22 +458,27 @@ def run_benchmark(
     *,
     steps: int,
     warmup: int,
+    policy_cls: type[AsyncResNetSO100HPTPolicy] = AsyncResNetSO100HPTPolicy,
+    bgr_to_rgb: bool | None = None,
+    log_prefix: str = "[so100-async-resnet-benchmark]",
 ) -> None:
     if steps < 1 or warmup < 0:
         raise ValueError("benchmark steps must be positive and warmup non-negative")
-    policy = AsyncResNetSO100HPTPolicy(
+    if bgr_to_rgb is None:
+        bgr_to_rgb = bool(args.bgr_to_rgb)
+    policy = policy_cls(
         checkpoint=args.checkpoint,
         device=args.device,
         precision=args.precision,
         action_horizon=args.action_horizon,
-        bgr_to_rgb=args.bgr_to_rgb,
+        bgr_to_rgb=bgr_to_rgb,
         action_representation=args.action_representation,
         use_history_actions=args.use_history_actions,
     )
     try:
         if not policy.uses_temporal_history:
             raise ValueError(
-                "--async-resnet-benchmark-steps requires a History16 checkpoint"
+                "--async-resnet-benchmark-steps requires a temporal-history checkpoint"
             )
         rng = np.random.default_rng(42)
         top = rng.integers(
@@ -536,7 +546,7 @@ def run_benchmark(
             policy.async_config.query_timeout_s,
         )
         print(
-            "[so100-async-resnet-benchmark] "
+            f"{log_prefix} "
             f"steps={steps} frequency={args.frequency:.1f}Hz "
             f"query_frequency={args.query_frequency} "
             f"deadline_misses={deadline_misses} "
@@ -548,14 +558,16 @@ def run_benchmark(
         policy.close_async()
 
 
-def _close_live_instances() -> None:
+def close_live_instances(
+    policy_cls: type[AsyncResNetSO100HPTPolicy] = AsyncResNetSO100HPTPolicy,
+) -> None:
     errors = []
-    for policy in list(AsyncResNetSO100HPTPolicy.live_instances):
+    for policy in list(policy_cls.live_instances):
         try:
             policy.close_async()
         except BaseException as exc:
             errors.append(exc)
-    AsyncResNetSO100HPTPolicy.live_instances.clear()
+    policy_cls.live_instances.clear()
     if errors:
         raise RuntimeError("Failed to close async ResNet policy") from errors[0]
 
@@ -584,7 +596,7 @@ def main() -> None:
         sync_rollout.run(args)
     finally:
         sync_rollout.SO100HPTPolicy = original_policy
-        _close_live_instances()
+        close_live_instances()
 
 
 if __name__ == "__main__":

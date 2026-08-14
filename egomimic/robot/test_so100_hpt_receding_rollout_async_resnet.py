@@ -76,6 +76,7 @@ class ObservationOnlyHistoryCompatibilityTest(unittest.TestCase):
         policy.uses_temporal_history = True
         policy.history_actions_enabled = False
         policy.history_horizon = 4
+        policy.history_stride = 1
         policy.action_horizon = 100
         policy.action_dim = 6
         policy.embodiment_name = "so100_singlearm"
@@ -129,6 +130,7 @@ class ObservationOnlyHistoryCompatibilityTest(unittest.TestCase):
         policy.uses_temporal_history = True
         policy.history_actions_enabled = False
         policy.history_horizon = 4
+        policy.history_stride = 1
         policy.action_horizon = 100
         policy.action_dim = 6
         policy.embodiment_name = "so100_singlearm"

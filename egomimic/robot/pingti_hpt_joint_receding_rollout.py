@@ -19,6 +19,7 @@ import numpy as np
 from egomimic.robot.robot_utils import RateLoop
 from egomimic.robot.so100_hpt_receding_rollout import (
     ACTION_REPRESENTATION_JOINT,
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA,
     AsyncVideoRecorder,
     JsonlLogger,
     SO100HPTPolicy,
@@ -314,10 +315,18 @@ def rollout_start_record(
             "gripper_min": float(args.gripper_min),
             "gripper_max": float(args.gripper_max),
             "lerobot_max_relative_target": args.lerobot_max_relative_target,
+            "stuck_action": args.stuck_action,
+            "stuck_window": int(args.stuck_window),
+            "stuck_command_threshold": float(
+                args.stuck_command_threshold_deg
+            ),
+            "stuck_motion_threshold": float(
+                args.stuck_motion_threshold_deg
+            ),
             "log_jsonl": None if log_path is None else str(log_path),
             "top_video_path": None if top_video_path is None else str(top_video_path),
             "wrist_video_path": None if wrist_video_path is None else str(wrist_video_path),
-            "action_representation": ACTION_REPRESENTATION_JOINT,
+            "action_representation": args.action_representation,
             "action_key": policy.prediction_key,
             "raw_state_key": policy.raw_state_key,
             "raw_action_key": policy.raw_action_key,
@@ -340,6 +349,10 @@ def rollout_start_record(
             "policy_history_buffer_horizon": int(
                 policy.history_buffer_horizon
             ),
+            "policy_history_actions_enabled": bool(
+                policy.history_actions_enabled
+            ),
+            "policy_history_encoder": policy.history_encoder_name,
         }
     )
     return record
@@ -388,6 +401,62 @@ def sent_joint_action(
     return fallback.copy(), "safe_target_fallback"
 
 
+
+
+def decode_joint_chunk_for_execution(
+    chunk: np.ndarray,
+    query_joint_pos: np.ndarray,
+    action_representation: str,
+) -> np.ndarray:
+    """Decode a model chunk into absolute robot joint targets."""
+    actions = np.asarray(chunk, dtype=np.float64)
+    anchor = np.asarray(query_joint_pos, dtype=np.float64)
+    if actions.ndim != 2 or actions.shape[1] != 6:
+        raise ValueError(f"Expected action chunk shape (T,6), got {actions.shape}")
+    if anchor.shape != (6,):
+        raise ValueError(f"Expected query joint anchor shape (6,), got {anchor.shape}")
+    if action_representation == ACTION_REPRESENTATION_JOINT:
+        return actions.copy()
+    if action_representation == ACTION_REPRESENTATION_JOINT_QUERY_DELTA:
+        absolute = actions.copy()
+        absolute[:, :5] += anchor[None, :5]
+        return absolute
+    raise ValueError(
+        f"Unsupported PingTi joint action representation: {action_representation!r}"
+    )
+
+def update_stuck_counter(
+    *,
+    current_joint_pos: np.ndarray,
+    safe_target: np.ndarray,
+    previous_observed_q: np.ndarray | None,
+    previous_counter: int,
+    action: str,
+    command_threshold: float,
+    motion_threshold: float,
+) -> tuple[int, float, float]:
+    """Apply the SO100 joint-motion stuck heuristic in PingTi joint units."""
+    current_q = np.asarray(current_joint_pos, dtype=np.float64)[:5]
+    target_q = np.asarray(safe_target, dtype=np.float64)[:5]
+    max_command_delta = float(np.max(np.abs(target_q - current_q)))
+    observed_motion = (
+        float(np.max(np.abs(current_q - previous_observed_q)))
+        if previous_observed_q is not None
+        else float("nan")
+    )
+    enabled = action not in ("none", "ignore")
+    if (
+        enabled
+        and np.isfinite(observed_motion)
+        and max_command_delta >= command_threshold
+        and observed_motion <= motion_threshold
+    ):
+        counter = previous_counter + 1
+    else:
+        counter = 0
+    return counter, max_command_delta, observed_motion
+
+
 def run(args: argparse.Namespace) -> None:
     if args.camera is not None:
         args.top_camera = args.camera
@@ -397,10 +466,13 @@ def run(args: argparse.Namespace) -> None:
         args.max_joint_delta = args.max_joint_delta_deg
     if args.joint_limit_margin_deg is not None:
         args.joint_limit_margin = args.joint_limit_margin_deg
-    if args.action_representation != ACTION_REPRESENTATION_JOINT:
-        print(
-            "[pingti] WARNING: this checkpoint/script only supports joint action. "
-            f"Ignoring --action-representation {args.action_representation!r} and using joint."
+    if args.action_representation not in {
+        ACTION_REPRESENTATION_JOINT,
+        ACTION_REPRESENTATION_JOINT_QUERY_DELTA,
+    }:
+        raise ValueError(
+            "PingTi rollout supports only 'joint' and 'joint_query_delta', got "
+            f"{args.action_representation!r}"
         )
 
     if args.dry_run and args.enable_motors:
@@ -410,6 +482,12 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("--query-frequency must be positive")
     if args.resampled_action_len < 0:
         raise ValueError("--resampled-action-len must be non-negative")
+    if args.stuck_window <= 0:
+        raise ValueError("--stuck-window must be positive")
+    if args.stuck_command_threshold_deg < 0:
+        raise ValueError("--stuck-command-threshold-deg must be non-negative")
+    if args.stuck_motion_threshold_deg < 0:
+        raise ValueError("--stuck-motion-threshold-deg must be non-negative")
     if args.resampled_action_len > 0 and args.action_start_index + args.query_frequency > args.resampled_action_len:
         raise ValueError("--action-start-index + --query-frequency must fit in --resampled-action-len")
     if args.video_fps is None:
@@ -432,13 +510,16 @@ def run(args: argparse.Namespace) -> None:
         precision=args.precision,
         action_horizon=args.action_horizon,
         bgr_to_rgb=False,
-        action_representation=ACTION_REPRESENTATION_JOINT,
+        action_representation=args.action_representation,
+        use_history_actions=args.use_history_actions,
     )
     if args.use_force_proxy is None:
         args.use_force_proxy = policy.expects_raw_state_key(JOINT_LOAD_RAW_KEY)
     source = LivePingtiSource(args)
     action_queue: deque[np.ndarray] = deque()
     last_action_chunk: np.ndarray | None = None
+    previous_observed_q: np.ndarray | None = None
+    stuck_counter = 0
     log_path = None if args.no_log else build_log_path(args)
     top_video_path, wrist_video_path = build_video_paths(args)
 
@@ -466,7 +547,10 @@ def run(args: argparse.Namespace) -> None:
     print(
         f"[pingti] temporal_history={policy.uses_temporal_history} "
         f"history_horizon={policy.history_horizon} "
-        "history_encoder=sync-per-observation"
+        f"history_stride={policy.history_stride} "
+        f"history_buffer_horizon={policy.history_buffer_horizon} "
+        f"history_actions_enabled={policy.history_actions_enabled} "
+        f"history_encoder={policy.history_encoder_name}"
     )
     if args.max_ee_delta_m is not None or args.max_ik_pos_error_m is not None:
         print("[pingti] NOTE: EE/IK safety args are accepted for SO100 command compatibility but ignored for joint rollout.")
@@ -581,10 +665,15 @@ def run(args: argparse.Namespace) -> None:
                         )
                     prediction = infer_t.value
                     if args.resampled_action_len > 0:
-                        action_chunk = resample_action_chunk(
+                        model_action_chunk = resample_action_chunk(
                             prediction,
                             args.resampled_action_len,
                             ACTION_REPRESENTATION_JOINT,
+                        )
+                        action_chunk = decode_joint_chunk_for_execution(
+                            model_action_chunk,
+                            current_joint_pos,
+                            args.action_representation,
                         )
                         pre_blend = action_chunk.copy()
                         action_chunk, blend_info = blend_replanned_chunk(
@@ -601,7 +690,11 @@ def run(args: argparse.Namespace) -> None:
                         action_indices = np.arange(start, stop, dtype=int)
                         selection_mode = "resample"
                     else:
-                        action_chunk = prediction
+                        action_chunk = decode_joint_chunk_for_execution(
+                            prediction,
+                            current_joint_pos,
+                            args.action_representation,
+                        )
                         pre_blend = action_chunk
                         blend_info = {"applied": False, "steps_applied": 0}
                         action_indices = (
@@ -611,7 +704,7 @@ def run(args: argparse.Namespace) -> None:
                         action_indices = action_indices[action_indices < prediction.shape[0]]
                         if len(action_indices) == 0:
                             raise ValueError("No action index left in predicted chunk")
-                        selected = prediction[action_indices]
+                        selected = action_chunk[action_indices]
                         selection_mode = "stride"
 
                     action_queue.clear()
@@ -641,6 +734,17 @@ def run(args: argparse.Namespace) -> None:
                 target = np.asarray(action_queue.popleft(), dtype=np.float64)
                 safe_target, safety_debug = safety.clip(current_joint_pos, target)
                 last_safe_target = safe_target.copy()
+                stuck_counter, max_joint_command_delta, observed_joint_motion = (
+                    update_stuck_counter(
+                        current_joint_pos=current_joint_pos,
+                        safe_target=safe_target,
+                        previous_observed_q=previous_observed_q,
+                        previous_counter=stuck_counter,
+                        action=args.stuck_action,
+                        command_threshold=args.stuck_command_threshold_deg,
+                        motion_threshold=args.stuck_motion_threshold_deg,
+                    )
+                )
                 record.update(
                     {
                         "target_joint_pos": target.tolist(),
@@ -648,6 +752,9 @@ def run(args: argparse.Namespace) -> None:
                         "target_delta": (target - current_joint_pos).tolist(),
                         "safe_delta": (safe_target - current_joint_pos).tolist(),
                         "safety": safety_debug,
+                        "max_joint_command_delta": max_joint_command_delta,
+                        "observed_joint_motion_since_last": observed_joint_motion,
+                        "stuck_counter": stuck_counter,
                     }
                 )
                 if dry_run:
@@ -655,7 +762,7 @@ def run(args: argparse.Namespace) -> None:
                 else:
                     sent = source.send(safe_target)
                 record["sent_action"] = sent
-                if policy.uses_temporal_history:
+                if policy.history_actions_enabled:
                     executed_action, executed_action_source = sent_joint_action(
                         sent,
                         safe_target,
@@ -665,6 +772,7 @@ def run(args: argparse.Namespace) -> None:
                     record["history_action_source"] = executed_action_source
                 record["loop_ms"] = (time.perf_counter() - loop_start) * 1000.0
                 logger.write(record)
+                previous_observed_q = current_joint_pos[:5].copy()
 
                 if step % args.print_every == 0:
                     print(
@@ -672,6 +780,17 @@ def run(args: argparse.Namespace) -> None:
                         f"target={np.round(target, 2).tolist()} safe={np.round(safe_target, 2).tolist()} "
                         f"query={record['query']} loop_ms={record['loop_ms']:.1f}"
                     )
+                if stuck_counter >= args.stuck_window:
+                    msg = (
+                        f"[pingti] stuck detected for {stuck_counter} steps: "
+                        f"cmd={max_joint_command_delta:.2f} "
+                        f"observed_motion={observed_joint_motion:.2f}"
+                    )
+                    if args.stuck_action == "stop":
+                        print(msg + "; stopping rollout")
+                        break
+                    if args.stuck_action == "warn":
+                        print(msg)
             logger.write(
                 {
                     **step_record_base(args.max_steps, dry_run),
@@ -763,9 +882,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--action-representation",
         default=ACTION_REPRESENTATION_JOINT,
-        help="Accepted for SO100 command compatibility. PingTi rollout always uses joint.",
+        choices=(
+            ACTION_REPRESENTATION_JOINT,
+            ACTION_REPRESENTATION_JOINT_QUERY_DELTA,
+        ),
+        help=(
+            "Checkpoint action semantics: absolute joint targets or query-anchored "
+            "arm-joint deltas with an absolute gripper target."
+        ),
     )
     parser.add_argument("--action-horizon", type=int, default=None)
+    parser.add_argument(
+        "--use-history-actions",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Include executed-action history when the checkpoint was trained with it. "
+            "Camera-only history checkpoints automatically leave this disabled."
+        ),
+    )
     parser.add_argument("--frequency", type=float, default=30.0)
     parser.add_argument("--query-frequency", type=int, default=DEFAULT_QUERY_FREQUENCY)
     parser.add_argument("--resampled-action-len", type=int, default=DEFAULT_RESAMPLED_ACTION_LEN)
@@ -787,8 +922,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--joint-limit-margin-deg", type=float, default=None, help="Alias for --joint-limit-margin.")
     parser.add_argument("--max-ee-delta-m", type=float, default=None, help="Ignored; SO100 command compatibility.")
     parser.add_argument("--max-ik-pos-error-m", type=float, default=None, help="Ignored; SO100 command compatibility.")
-    parser.add_argument("--stuck-action", default="warn", choices=("warn", "stop", "ignore"), help="Accepted but not currently enforced.")
-    parser.add_argument("--stuck-window", type=int, default=30, help="Accepted but not currently enforced.")
+    parser.add_argument(
+        "--stuck-action",
+        default="warn",
+        choices=("none", "warn", "stop", "ignore"),
+        help=(
+            "Warn or stop when arm-joint commands remain non-trivial but observed "
+            "joints stop moving. 'ignore' is a backward-compatible alias for 'none'."
+        ),
+    )
+    parser.add_argument("--stuck-window", type=int, default=30)
+    parser.add_argument("--stuck-command-threshold-deg", type=float, default=1.0)
+    parser.add_argument("--stuck-motion-threshold-deg", type=float, default=0.05)
     parser.add_argument("--post-rollout-hold-s", type=float, default=0.0)
 
     parser.add_argument(

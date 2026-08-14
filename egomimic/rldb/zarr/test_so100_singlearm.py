@@ -325,6 +325,58 @@ def test_so100_camera_only_history_keeps_proprio_current_only(
     assert sample["history_pad_mask"].tolist() == [True, True, True, True]
 
 
+
+
+def test_so100_query_relative_joint_actions_use_one_anchor_and_absolute_gripper(
+    tmp_path: Path,
+) -> None:
+    _write_so100_zarr(tmp_path)
+    resolver = LocalEpisodeResolver(
+        folder_path=tmp_path,
+        key_map=So100SingleArm.get_keymap(
+            mode="joint_load_dual_camera",
+            history_horizon=4,
+            history_modalities=["camera"],
+            include_action_history=False,
+        ),
+        transform_list=So100SingleArm.get_transform_list(
+            mode="joint_load_dual_camera",
+            chunk_length=8,
+            include_action_history=False,
+            relative_joint_actions=True,
+        ),
+    )
+    dataset = MultiDataset._from_resolver(
+        resolver=resolver,
+        filters=DatasetFilter(),
+        mode="total",
+        valid_ratio=0.0,
+    )
+
+    sample = dataset[2]
+    assert "actions_joint" not in sample
+    relative = sample["actions_joint_query_delta"]
+    assert tuple(relative.shape) == (8, 6)
+
+    query_joint = np.arange(12, 18, dtype=np.float32) / 10.0
+    first_absolute_command = query_joint + 10.0
+    last_absolute_command = np.arange(24, 30, dtype=np.float32) / 10.0 + 10.0
+    np.testing.assert_allclose(
+        relative[0, :5].numpy(),
+        first_absolute_command[:5] - query_joint[:5],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        relative[-1, :5].numpy(),
+        last_absolute_command[:5] - query_joint[:5],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        relative[[0, -1], 5].numpy(),
+        np.array([first_absolute_command[5], last_absolute_command[5]]),
+        atol=1e-6,
+    )
+
 def test_so100_strided_history_is_latest_anchored(tmp_path: Path) -> None:
     _write_so100_zarr(tmp_path)
     resolver = LocalEpisodeResolver(
