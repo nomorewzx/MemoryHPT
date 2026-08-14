@@ -627,9 +627,10 @@ class ResNet(PolicyStem):
         self.to_tensor = transforms.ToTensor()
         self.proj = nn.Linear(512, output_dim)
         self.avgpool = nn.AvgPool2d(7, stride=1)
+        self.freeze_backbone = bool(freeze_backbone)
 
         # Freeze the backbone if specified
-        if freeze_backbone:
+        if self.freeze_backbone:
             self._freeze_backbone()
 
     def _freeze_backbone(self):
@@ -641,6 +642,16 @@ class ResNet(PolicyStem):
         else:
             for param in self.net.parameters():
                 param.requires_grad = False
+        # A frozen backbone must also keep BatchNorm running statistics fixed.
+        # Calling train() on the parent HPT module would otherwise put the
+        # backbone back in training mode even though its parameters are frozen.
+        self.net.eval()
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if self.freeze_backbone:
+            self.net.eval()
+        return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """

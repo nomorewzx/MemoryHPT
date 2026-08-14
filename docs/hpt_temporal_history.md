@@ -11,6 +11,9 @@
 本文中的 rollout 示例以物理 SO100 follower 为准。物理 PingTi follower 应使用
 `egomimic/robot/pingti_hpt_joint_receding_rollout.py`，不要混用两种机器人的 calibration namespace。
 
+悬挂杏子任务的训练、rollout 原始结果和消融状态统一记录在
+[memoryhpt_apricot_experiment_log.md](memoryhpt_apricot_experiment_log.md)。
+
 ## 1. 设计目标
 
 目标任务包含悬挂水果等动态目标。一次不成功的接近会使目标产生明显摆动，单帧图像无法区分“当前位置相同、速度方向不同”的状态。因此，history 变体使用过去真实观测与真实执行动作，隐式估计目标的运动相位、速度趋势和机器人自身对目标造成的扰动。
