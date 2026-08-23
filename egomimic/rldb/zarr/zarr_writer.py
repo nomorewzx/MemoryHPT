@@ -187,7 +187,12 @@ class _IncrementalHandle:
             jpeg_bytes = simplejpeg.encode_jpeg(
                 img, quality=ZarrWriter.JPEG_QUALITY, colorspace="RGB"
             )
-            self._store[key][self._cursor] = jpeg_bytes
+            # Zarr 3.1.x VariableLengthBytes expects an object array, even for
+            # a single element. Scalar assignment is routed through the vlen
+            # codec as a NumPy ndarray and raises ``Expected bytes``.
+            encoded = np.empty((1,), dtype=object)
+            encoded[0] = jpeg_bytes
+            self._store[key][self._cursor : self._cursor + 1] = encoded
 
         self._cursor += 1
 

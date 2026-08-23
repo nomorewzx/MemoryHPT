@@ -63,6 +63,7 @@ dependencies = [
     "ruff",
     "scaleapi",
     "openai",
+    "pygame>=2.5",
 ]
 
 [tool.setuptools.packages.find]
