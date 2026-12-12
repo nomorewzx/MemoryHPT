@@ -156,6 +156,12 @@ python -m egomimic.trainHydra \
 
 ## 6. 推理：History8 与目标条件
 
+### 自定义机器人接入
+
+自有机器人可使用 [`egomimic.inference`](../egomimic/inference/policy.py) 的 `MemoryHPTPolicy`，输入按 checkpoint schema 整理的图像与状态，输出未归一化的动作 chunk。相机数量、状态维度、动作维度和历史长度从 checkpoint 读取；机器人驱动负责读取观测、坐标/单位转换及执行命令。
+
+完整的 [自定义机器人接入指南](../docs/custom_robot_inference.md) 包含 schema 检查、NPZ 离线推理、历史窗口构建和 [适配器示例](../examples/custom_robot_inference.py)。模型接口通用不代表权重可以跨机器人直接复用：自由度、传感器或动作定义不同，需要用匹配的数据与配置训练或微调 checkpoint。下面是已有 PingTi/SO100 集成的用法。
+
 ### 6.1 普通 History8 异步推理
 
 设置设备和 checkpoint，使用与训练一致的两路相机方向、校准和动作表示：

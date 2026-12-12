@@ -66,7 +66,16 @@ Outputs are written under `logs/memoryhpt/<description>/`, or the directory spec
 
 ## Inference
 
-Use a checkpoint, camera arrangement and robot calibration matching the training schema. The PingTi asynchronous entry point is:
+For your own robot, use the [hardware-independent inference API](docs/custom_robot_inference.md). It reads the checkpoint's camera/state schema and action dimensions, and returns action chunks for your driver to execute. A new robot needs a checkpoint trained for its sensors and action representation; an adapter alone does not transfer PingTi weights to another embodiment.
+
+Inspect a checkpoint without connecting to hardware (`my_robot` is its registered training domain):
+
+```bash
+python -m egomimic.inference --checkpoint ./weights/my-robot.ckpt \
+  --embodiment my_robot --describe
+```
+
+The existing PingTi and SO100 hardware integrations remain available. Use a checkpoint, camera arrangement and robot calibration matching the training schema. The PingTi asynchronous entry point is:
 
 ```bash
 python -m egomimic.robot.pingti_hpt_joint_receding_rollout_async_resnet --help
@@ -82,6 +91,7 @@ examples/                Local configuration examples
 egomimic/               Canonical Python implementation
   algo/                  HPT policy integration and losses
   models/                TemporalMemory, target stem, visual encoders
+  inference/             Hardware-independent policy API and causal history
   hydra_configs/         Public entry configurations and experiment variants
   rldb/                  Zarr datasets, history windows and action transforms
   robot/                 Rollout, tracking and intervention

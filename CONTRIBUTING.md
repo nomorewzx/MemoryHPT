@@ -14,6 +14,7 @@ The lightweight tests check public config behavior, path portability and packagi
 
 ```bash
 python -m pytest egomimic/models/test_temporal_memory.py \
+  egomimic/inference/test_inference.py \
   egomimic/rldb/zarr/test_target_condition.py \
   egomimic/robot/test_pingti_hpt_target_conditioned_receding_rollout.py -q
 ```
@@ -24,6 +25,7 @@ Run these in the appropriate project environment. They do not replace training o
 
 - Define dependencies and package metadata in `pyproject.toml`; do not maintain a second dependency list in `setup.py` or `requirements.txt`.
 - Put reusable algorithms in `algo/` or `models/`, data transforms in `rldb/`, and rollout integrations in `robot/`.
+- Keep the `inference/` API independent of hardware drivers. For a new robot, follow the [custom robot guide](docs/custom_robot_inference.md) and test its observation/action mapping separately from the model.
 - Add user-facing training entry configs under `egomimic/hydra_configs/`. Keep machine-specific paths in CLI overrides or environment variables.
 - Keep tests beside an existing module, or under `tests/` for public entry-point and packaging checks.
 - Do not add copied source trees, model binaries, data, credentials or generated run outputs.

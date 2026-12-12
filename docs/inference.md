@@ -1,6 +1,8 @@
 # Inference
 
-Activate the project environment and run commands from the repository root. Provide a checkpoint and the calibration for the actual robot. These examples use PingTi joint control; SO100 Cartesian control has additional calibration and URDF requirements.
+Activate the project environment and run commands from the repository root. For your own robot, start with the [custom robot inference guide](custom_robot_inference.md): it provides a hardware-independent API, checkpoint schema inspection, an offline NPZ entry point and a robot adapter example.
+
+The hardware commands below use PingTi joint control. Provide a matching checkpoint and the calibration for the actual robot; SO100 Cartesian control has additional calibration and URDF requirements.
 
 ## History8 asynchronous rollout
 
@@ -75,6 +77,7 @@ The evaluation compares correct, NULL and wrong target conditions on observation
 
 | Workflow | Entry point / guide |
 | --- | --- |
+| Custom robot / hardware-independent inference | `egomimic.inference` · [Integration guide](custom_robot_inference.md) |
 | Synchronous PingTi rollout | `egomimic.robot.pingti_hpt_joint_receding_rollout` |
 | SO100 rollout | `egomimic.robot.so100_hpt_receding_rollout` |
 | Gamepad intervention | [Gamepad guide](pingti_gamepad_takeover.md) |

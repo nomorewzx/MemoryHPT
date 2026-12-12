@@ -8,6 +8,7 @@
 - [Dataset and target-condition contract](data.md)
 - [中文训练与推理指南](../MemoryHPT/README.md)
 - [Inference and offline evaluation](inference.md)
+- [Inference on your own robot](custom_robot_inference.md)
 - [Contribution guidelines](../CONTRIBUTING.md)
 
 ## Architecture and integrations
