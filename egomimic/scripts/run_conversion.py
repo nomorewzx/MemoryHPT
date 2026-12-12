@@ -28,7 +28,7 @@ from egomimic.utils.aws.aws_sql import (
 )
 
 PROCESSED_LOCAL_ROOT = Path(
-    os.environ.get("PROCESSED_LOCAL_ROOT", "/home/ubuntu/processed")
+    os.environ.get("PROCESSED_LOCAL_ROOT", "./data/processed")
 ).resolve()
 
 LOG_ROOT = Path(
@@ -434,7 +434,7 @@ def main():
 
     if args.debug:
         runtime_env = {
-            "working_dir": "/home/ubuntu/EgoVerse",
+            "working_dir": str(Path(__file__).resolve().parents[2]),
             "excludes": [
                 "**/.git/**",
                 "external/openpi/third_party/aloha/**",

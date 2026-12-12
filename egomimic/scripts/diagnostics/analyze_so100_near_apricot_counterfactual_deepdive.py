@@ -373,7 +373,7 @@ def run_horizon_inference(
         raise KeyError(f"Missing models in summary metadata: {missing}")
 
     camera_matrix, _ = load_calibration(
-        Path("/home/zxwang/so100_calib/selected_calibration_drop0007_5x7_29_21.json")
+        Path("calibration/selected_calibration_drop0007_5x7_29_21.json")
     )
     query_records = {
         rollout: load_query_records(Path(meta["log_jsonl"]))

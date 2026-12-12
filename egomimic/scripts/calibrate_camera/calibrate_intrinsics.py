@@ -36,7 +36,7 @@ prev_img_shape = None
 # specified, it will take current directory
 # jpg files alone
 images = glob.glob(
-    "/home/rl2-aloha/interbotix_ws/src/aloha/aloha_scripts/data/intrinsic_calibration/*.jpg"
+    "calibration/intrinsics/*.jpg"
 )
 
 i = 0

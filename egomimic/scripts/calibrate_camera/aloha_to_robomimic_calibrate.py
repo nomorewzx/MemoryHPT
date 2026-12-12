@@ -1,5 +1,5 @@
 # Example
-# python3 aloha_to_robomimic_calibrate.py --dataset /home/robot/robot_ws/egomimic/robot/calibration_demos/left --arm left --extrinsics left --out /home/robot/robot_ws/egomimic/robot/calibration_demos/left_proc/test2.hdf5 --data-type robot
+# python3 aloha_to_robomimic_calibrate.py --dataset egomimic/robot/calibration_demos/left --arm left --extrinsics left --out egomimic/robot/calibration_demos/left_proc/test2.hdf5 --data-type robot
 
 import argparse
 
@@ -102,7 +102,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # chain = pk.build_serial_chain_from_urdf(
-    #     open("/home/rl2-bonjour/EgoPlay/EgoPlay/egomimic/resources/model.urdf").read(),
+    #     open("egomimic/resources/model.urdf").read(),
     #     "vx300s/ee_gripper_link",
     # )
 

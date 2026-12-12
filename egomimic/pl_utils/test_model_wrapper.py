@@ -129,6 +129,21 @@ def test_model_wrapper_trainable_patterns_filter_optimizer_params():
     assert params == [wrapper.nets["policy"].bias]
 
 
+def test_model_wrapper_applies_parameter_lr_multiplier():
+    wrapper = ModelWrapper(
+        config_tree=_build_config_tree(),
+        data_schematic_state=_build_schematic_state(),
+        parameter_lr_multipliers={"bias": 5.0},
+    )
+    wrapper._trainer = SimpleNamespace(model=wrapper)
+
+    optimizer = wrapper.configure_optimizers()["optimizer"]
+    groups = {group["name"]: group for group in optimizer.param_groups}
+    assert groups["default"]["lr"] == 0.1
+    assert groups["bias"]["lr"] == 0.5
+    assert groups["bias"]["params"] == [wrapper.nets["policy"].bias]
+
+
 def test_model_wrapper_load_from_checkpoint_reconstructs_from_hparams(tmp_path: Path):
     wrapper = ModelWrapper(
         config_tree=_build_config_tree(),

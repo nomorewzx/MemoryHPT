@@ -14,6 +14,7 @@ extract_root=${PINGTI_APRICOT_LEROBOT_ROOT:-/workspace/datasets/pingti-multi-apr
 shard_root=${PINGTI_APRICOT_ZARR_SHARD_ROOT:-/workspace/datasets/pingti-multi-apricot/zarr-shards}
 union_root=${PINGTI_APRICOT_ZARR_ROOT:-/workspace/datasets/pingti-multi-apricot/egoverse-zarr}
 converter=${PINGTI_APRICOT_CONVERTER:-/workspace/tools/export_lerobot_right_arm_joint_to_egoverse_zarr.py}
+python_bin=${PINGTI_APRICOT_PYTHON:-/workspace/venvs/lerobot_py312/bin/python}
 extract_jobs=${PINGTI_APRICOT_EXTRACT_JOBS:-4}
 convert_jobs=${PINGTI_APRICOT_CONVERT_JOBS:-4}
 
@@ -38,8 +39,8 @@ for value in "$extract_jobs" "$convert_jobs"; do
         exit 2
     fi
 done
-if [[ ! -x /venv/main/bin/python ]]; then
-    echo "Missing /venv/main; run bootstrap_memoryhpt_vast.sh first." >&2
+if [[ ! -x "$python_bin" ]]; then
+    echo "Missing Python environment at $python_bin; run bootstrap_memoryhpt_vast.sh first." >&2
     exit 2
 fi
 if [[ ! -f "$converter" ]]; then
@@ -72,7 +73,7 @@ printf '%s\n' "${dataset_names[@]}" | xargs -P "$extract_jobs" -I{} bash -c '
     echo "[extract] done $name"
 ' _ {}
 
-export converter extract_root shard_root
+export converter extract_root shard_root python_bin
 printf '%s\n' "${dataset_names[@]}" | xargs -P "$convert_jobs" -I{} bash -c '
     set -euo pipefail
     name=$1
@@ -92,7 +93,7 @@ printf '%s\n' "${dataset_names[@]}" | xargs -P "$convert_jobs" -I{} bash -c '
         esac
     fi
     echo "[convert] start $name"
-    /venv/main/bin/python "$converter" \
+    "$python_bin" "$converter" \
         --preset export \
         --source_root "$extract_root/$name" \
         --dataset_prefix "$prefix" \
@@ -103,7 +104,7 @@ printf '%s\n' "${dataset_names[@]}" | xargs -P "$convert_jobs" -I{} bash -c '
     echo "[convert] done $name"
 ' _ {}
 
-/venv/main/bin/python - "$shard_root" "$union_root" <<'PY'
+"$python_bin" - "$shard_root" "$union_root" <<'PY'
 from __future__ import annotations
 
 import json

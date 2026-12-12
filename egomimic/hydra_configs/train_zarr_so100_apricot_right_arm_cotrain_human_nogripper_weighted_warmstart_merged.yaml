@@ -13,7 +13,7 @@ defaults:
 name: so100_apricot_cotrain
 description: right_arm_human_nogripper_fm_paper_warmstart_merged
 ckpt_path: null
-init_from_checkpoint: ${oc.env:SO100_APRICOT_COTRAIN_INIT_CKPT,/home/zxwang/repos/fork_egoverse/EgoVerse/logs/so100_apricot_cotrain/right_arm_human_nogripper_weighted0p2_2026-05-06_13-43-35/checkpoints/last.ckpt}
+init_from_checkpoint: ${oc.env:SO100_APRICOT_COTRAIN_INIT_CKPT}
 init_from_checkpoint_strict: false
 mode: train
 

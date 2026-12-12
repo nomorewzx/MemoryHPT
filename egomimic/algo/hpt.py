@@ -449,16 +449,19 @@ class HPTModel(nn.Module):
                 horizon = np.random.randint(1, data_horizon + 1)
                 data[modality] = data[modality][:, data_horizon - horizon :]
 
-            positional_embedding = get_sinusoid_encoding_table(
-                0, horizon * int(np.prod(data_shape[2:-1])), data_shape[-1]
-            ).to(data[modality])
-            positional_embedding = einops.repeat(
-                positional_embedding, "b h w -> (repeat b) h w", repeat=data_shape[0]
-            )
+            if getattr(stem, "add_input_positional_embedding", True):
+                positional_embedding = get_sinusoid_encoding_table(
+                    0, horizon * int(np.prod(data_shape[2:-1])), data_shape[-1]
+                ).to(data[modality])
+                positional_embedding = einops.repeat(
+                    positional_embedding,
+                    "b h w -> (repeat b) h w",
+                    repeat=data_shape[0],
+                )
 
-            data[modality] = data[modality] + positional_embedding.view(
-                data[modality].shape
-            )
+                data[modality] = data[modality] + positional_embedding.view(
+                    data[modality].shape
+                )
             if self.temporal_memory_enabled and data_horizon > 1:
                 batch_size = data[modality].shape[0]
                 per_frame_data = data[modality].reshape(
@@ -487,7 +490,14 @@ class HPTModel(nn.Module):
                 temporal_masks.append(valid_mask)
 
                 if modality not in self.memory_only_modalities:
-                    current_token = per_frame_token[:, -1]
+                    # Use the equivalent positive index for static-horizon
+                    # exports. RKNN Toolkit 2.3.2 can resolve a negative
+                    # Gather index against the adjacent token dimension
+                    # instead of the history dimension during constant
+                    # folding (History-8 then becomes index 15 on length 8).
+                    current_token = per_frame_token.narrow(
+                        1, data_horizon - 1, 1
+                    ).squeeze(1)
                     feats.append(current_token)
                     feat_dict[modality] = current_token
             else:
@@ -763,6 +773,90 @@ class HPTModel(nn.Module):
         total_loss = action_loss + shared_action_loss + auxiliary_action_loss
         return total_loss
 
+    def compute_counterfactual_pair_losses(
+        self,
+        batch_a: dict,
+        batch_b: dict,
+        *,
+        target_modality: str = "state_target_condition",
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return row-wise FM losses for A/B under identical stochastic state.
+
+        Besides sharing flow-matching noise and time, the method replays the
+        same dropout/drop-path RNG stream for both branches. Target-condition
+        dropout is disabled because it would erase the very intervention this
+        loss is intended to test.
+        """
+        if batch_a["domain"] != batch_b["domain"]:
+            raise ValueError("Counterfactual A/B domains must match")
+        domain = batch_a["domain"]
+        if domain not in self.heads or self.shared_action or self.auxiliary_ac_keys:
+            raise ValueError(
+                "Counterfactual ranking currently requires one domain-specific action head"
+            )
+        head = self.heads[domain]
+        if not hasattr(head, "sample_training_state") or not hasattr(
+            head, "compute_per_sample_loss"
+        ):
+            raise TypeError("Counterfactual ranking requires an FMPolicy head")
+        if getattr(head, "padding", None) is not None:
+            raise ValueError(
+                "Counterfactual ranking does not yet support padded FM actions"
+            )
+        actions = batch_a["data"]["action"].reshape(
+            len(batch_a["data"]["action"]), head.action_horizon, -1
+        )
+        training_state = head.sample_training_state(actions)
+
+        stem_name = f"{domain}_{target_modality}"
+        if stem_name not in self.stems:
+            raise KeyError(f"Missing target stem {stem_name!r}")
+        target_stem = self.stems[stem_name]
+        previous_condition_dropout = getattr(target_stem, "condition_dropout", None)
+        if previous_condition_dropout is None:
+            raise TypeError(f"{stem_name} does not expose condition_dropout")
+
+        cpu_rng_before = torch.random.get_rng_state()
+        cuda_device = actions.device if actions.is_cuda else None
+        cuda_rng_before = (
+            torch.cuda.get_rng_state(cuda_device) if cuda_device is not None else None
+        )
+        target_stem.condition_dropout = 0.0
+        try:
+            features_a, _ = self.forward_features(domain, batch_a["data"])
+            loss_a, _ = head.compute_per_sample_loss(
+                features_a,
+                batch_a["data"],
+                training_state=training_state,
+            )
+            cpu_rng_after_a = torch.random.get_rng_state()
+            cuda_rng_after_a = (
+                torch.cuda.get_rng_state(cuda_device)
+                if cuda_device is not None
+                else None
+            )
+
+            torch.random.set_rng_state(cpu_rng_before)
+            if cuda_device is not None:
+                torch.cuda.set_rng_state(cuda_rng_before, cuda_device)
+            features_b, _ = self.forward_features(domain, batch_b["data"])
+            loss_b, _ = head.compute_per_sample_loss(
+                features_b,
+                batch_b["data"],
+                training_state=training_state,
+            )
+        finally:
+            target_stem.condition_dropout = previous_condition_dropout
+            if "cpu_rng_after_a" in locals():
+                torch.random.set_rng_state(cpu_rng_after_a)
+                if cuda_device is not None:
+                    torch.cuda.set_rng_state(cuda_rng_after_a, cuda_device)
+            else:
+                torch.random.set_rng_state(cpu_rng_before)
+                if cuda_device is not None:
+                    torch.cuda.set_rng_state(cuda_rng_before, cuda_device)
+        return loss_a, loss_b
+
     def forward(self, domain, data):
         """
         Forward pass of the HPTModel to compute actions.
@@ -950,6 +1044,36 @@ class HPT(Algo):
 
         model = HPTModel(**trunk)
         model.auxiliary_ac_keys = self.auxiliary_ac_keys
+        self.counterfactual_ranking_weight = float(
+            kwargs.get("counterfactual_ranking_weight", 0.0)
+        )
+        self.counterfactual_ranking_margin_ema_fraction = float(
+            kwargs.get("counterfactual_ranking_margin_ema_fraction", 0.1)
+        )
+        self.counterfactual_ranking_ema_decay = float(
+            kwargs.get("counterfactual_ranking_ema_decay", 0.99)
+        )
+        self.counterfactual_target_b_key = str(
+            kwargs.get("counterfactual_target_b_key", "target_condition_b")
+        )
+        self.counterfactual_pair_valid_key = str(
+            kwargs.get("counterfactual_pair_valid_key", "target_pair_valid")
+        )
+        if self.counterfactual_ranking_weight < 0.0:
+            raise ValueError("counterfactual_ranking_weight must be non-negative")
+        if self.counterfactual_ranking_margin_ema_fraction < 0.0:
+            raise ValueError(
+                "counterfactual_ranking_margin_ema_fraction must be non-negative"
+            )
+        if not 0.0 <= self.counterfactual_ranking_ema_decay < 1.0:
+            raise ValueError(
+                "counterfactual_ranking_ema_decay must be in [0, 1)"
+            )
+        if self.counterfactual_ranking_weight > 0.0:
+            model.register_buffer(
+                "_counterfactual_loss_ema",
+                torch.tensor(float("nan"), dtype=torch.float32),
+            )
 
         self.multitask = kwargs.get("multitask", False)
         self.device = kwargs.get(
@@ -1117,7 +1241,10 @@ class HPT(Algo):
             # TODO make this work with any fp type
             for key, value in processed_batch[embodiment_id].items():
                 if isinstance(value, torch.Tensor):
-                    value = value.to(self.device)
+                    # DataLoader pin_memory plus Lightning's device transfer
+                    # allows this copy to overlap with GPU work when a caller
+                    # reaches process_batch_for_training with host tensors.
+                    value = value.to(self.device, non_blocking=True)
                     if value.is_floating_point():
                         value = value.float()
                     processed_batch[embodiment_id][key] = value
@@ -1163,6 +1290,15 @@ class HPT(Algo):
                 "data": data,
             }
             hpt_batches[embodiment_id] = self._clone_batch(hpt_batch)
+            ranking_batch = None
+            if getattr(self, "counterfactual_ranking_weight", 0.0) > 0.0:
+                # HPTModel.forward_features rewrites entries in ``data`` with
+                # encoded features. Preserve the original observation mapping
+                # before the main BC forward so the ranking branch receives
+                # raw camera tensors instead of trying to encode features a
+                # second time. Tensors themselves are read-only here, so a
+                # recursive structure copy avoids duplicating image storage.
+                ranking_batch = self._copy_batch_structure(hpt_batch)
 
             if self.freeze_repr:
                 loss = self.nets["policy"].compute_loss_depth(
@@ -1173,6 +1309,14 @@ class HPT(Algo):
 
             predictions[f"{embodiment_name}_{ac_key}"] = _batch[ac_key]
             predictions[f"{embodiment_name}_loss"] = loss
+            if ranking_batch is not None:
+                ranking = self._counterfactual_ranking_loss(
+                    ranking_batch,
+                    _batch,
+                    embodiment_name=embodiment_name,
+                )
+                for key, value in ranking.items():
+                    predictions[f"{embodiment_name}_counterfactual_{key}"] = value
 
         if self.ot:
             ot_loss, avg_feat_distance = self._forward_ot(
@@ -1184,6 +1328,97 @@ class HPT(Algo):
             predictions["avg_feature_distance"] = avg_feat_distance
 
         return predictions
+
+    @staticmethod
+    def _slice_hpt_data(data, mask: torch.Tensor, batch_size: int):
+        if isinstance(data, dict):
+            return {
+                key: HPT._slice_hpt_data(value, mask, batch_size)
+                for key, value in data.items()
+            }
+        if (
+            isinstance(data, torch.Tensor)
+            and data.ndim > 0
+            and data.shape[0] == batch_size
+        ):
+            return data[mask]
+        return data
+
+    def _counterfactual_ranking_loss(
+        self,
+        hpt_batch: dict,
+        raw_batch: dict,
+        *,
+        embodiment_name: str,
+    ) -> dict[str, torch.Tensor]:
+        for key in (
+            self.counterfactual_target_b_key,
+            self.counterfactual_pair_valid_key,
+        ):
+            if key not in raw_batch:
+                raise KeyError(
+                    f"counterfactual_ranking_weight > 0 but batch has no {key!r}"
+                )
+        action = hpt_batch["data"]["action"]
+        batch_size = action.shape[0]
+        pair_mask = raw_batch[self.counterfactual_pair_valid_key].reshape(
+            batch_size, -1
+        )[:, 0] >= 0.5
+        zero = action.sum() * 0.0
+        if not torch.any(pair_mask):
+            return {
+                "ranking_loss": zero,
+                "loss_a": zero.detach(),
+                "loss_b": zero.detach(),
+                "margin": zero.detach(),
+                "active_fraction": zero.detach(),
+                "pair_fraction": zero.detach(),
+            }
+
+        data_a = self._slice_hpt_data(
+            hpt_batch["data"], pair_mask, batch_size
+        )
+        # A and B use the same real observation/action tensors. Only the target
+        # condition differs, so copying the nested mappings is sufficient and
+        # avoids an unnecessary second copy of every camera frame.
+        data_b = self._copy_batch_structure(data_a)
+        alternative = raw_batch[self.counterfactual_target_b_key]
+        if alternative.ndim == 2:
+            alternative = alternative.unsqueeze(1)
+        elif alternative.ndim != 3:
+            raise ValueError(
+                f"{self.counterfactual_target_b_key} expects [B,10] or [B,T,10], "
+                f"got {tuple(alternative.shape)}"
+            )
+        data_b["state_target_condition"] = alternative[pair_mask]
+        batch_a = {"domain": embodiment_name, "data": data_a}
+        batch_b = {"domain": embodiment_name, "data": data_b}
+        loss_a, loss_b = self.nets["policy"].compute_counterfactual_pair_losses(
+            batch_a,
+            batch_b,
+        )
+
+        ema = self.nets["policy"]._counterfactual_loss_ema
+        observed_a = loss_a.detach().mean().float()
+        if self.nets.training:
+            if torch.isnan(ema):
+                ema.copy_(observed_a)
+            else:
+                decay = self.counterfactual_ranking_ema_decay
+                ema.mul_(decay).add_(observed_a, alpha=1.0 - decay)
+        margin_base = observed_a if torch.isnan(ema) else ema.detach()
+        margin = margin_base.to(loss_a.dtype) * (
+            self.counterfactual_ranking_margin_ema_fraction
+        )
+        hinge = torch.relu(margin + loss_a - loss_b)
+        return {
+            "ranking_loss": hinge.mean(),
+            "loss_a": loss_a.detach().mean(),
+            "loss_b": loss_b.detach().mean(),
+            "margin": margin.detach(),
+            "active_fraction": (hinge.detach() > 0).float().mean(),
+            "pair_fraction": pair_mask.float().mean().detach(),
+        }
 
     @override
     def forward_eval(self, batch, encoded_camera_features=None):
@@ -1443,6 +1678,25 @@ class HPT(Algo):
             scaled_bc_loss = bc_weight * domain_weight * bc_loss
             total_action_loss += scaled_bc_loss
             loss_dict[f"{embodiment_name}_loss"] = bc_loss  # for logging
+            if getattr(self, "counterfactual_ranking_weight", 0.0) > 0.0:
+                ranking_loss = predictions[
+                    f"{embodiment_name}_counterfactual_ranking_loss"
+                ]
+                total_action_loss += (
+                    getattr(self, "counterfactual_ranking_weight", 0.0)
+                    * ranking_loss
+                )
+                for metric in (
+                    "ranking_loss",
+                    "loss_a",
+                    "loss_b",
+                    "margin",
+                    "active_fraction",
+                    "pair_fraction",
+                ):
+                    loss_dict[f"{embodiment_name}_counterfactual_{metric}"] = (
+                        predictions[f"{embodiment_name}_counterfactual_{metric}"]
+                    )
 
         if self.ot:
             loss_dict["ot_loss"] = predictions["ot_loss"]
@@ -1597,6 +1851,20 @@ class HPT(Algo):
             return batch.clone()
         else:
             return batch  # Return as is for non-tensor types
+
+    @staticmethod
+    def _copy_batch_structure(batch):
+        """Copy nested containers while sharing their read-only tensor leaves."""
+        if isinstance(batch, dict):
+            return {
+                key: HPT._copy_batch_structure(value)
+                for key, value in batch.items()
+            }
+        if isinstance(batch, list):
+            return [HPT._copy_batch_structure(value) for value in batch]
+        if isinstance(batch, tuple):
+            return tuple(HPT._copy_batch_structure(value) for value in batch)
+        return batch
 
     @staticmethod
     def _extract_xyz(x):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import queue
 import threading
 import time
@@ -48,8 +49,10 @@ DEFAULT_CHECKPOINT = (
     "logs/so100_hpt/hpt_base_steps100k_2026-04-30_19-42-21/"
     "checkpoints/step_80000.ckpt"
 )
-DEFAULT_CONVERSION_METADATA = "/home/zxwang/so100_calib/ee_pose_conversion.json"
-DEFAULT_URDF = "/home/zxwang/repos/SO-ARM100/Simulation/SO101/so101_new_calib.urdf"
+DEFAULT_CONVERSION_METADATA = os.environ.get(
+    "SO100_CONVERSION_METADATA", "calibration/ee_pose_conversion.json"
+)
+DEFAULT_URDF = os.environ.get("SO100_URDF", "calibration/so101.urdf")
 DEFAULT_ROBOT_ID = "so100_hpt_follower"
 
 ARM_JOINT_NAMES = [

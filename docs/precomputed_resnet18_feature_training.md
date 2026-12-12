@@ -47,13 +47,13 @@ training on the same GPU. The operation is resumable at episode granularity and
 never overwrites the source root.
 
 ```bash
-cd /home/zxwang/repos/fork_egoverse/EgoVerse
-source /home/zxwang/miniconda3/etc/profile.d/conda.sh
+cd .
+# Initialize Conda using your local installation.
 conda activate lerobot_py312
 
 python egomimic/scripts/precompute_resnet18_features_zarr.py \
-  --input-root /home/zxwang/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera \
-  --output-root /home/zxwang/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera-resnet18-features \
+  --input-root /path/to/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera \
+  --output-root /path/to/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera-resnet18-features \
   --device cuda \
   --batch-size 32 \
   --decode-workers 8 \
@@ -83,11 +83,11 @@ size 24. If GPU memory allows, `batch_size=8` and
 `accumulate_grad_batches=3` are directly comparable and should be benchmarked.
 
 ```bash
-cd /home/zxwang/repos/fork_egoverse/EgoVerse
-source /home/zxwang/miniconda3/etc/profile.d/conda.sh
+cd .
+# Initialize Conda using your local installation.
 conda activate lerobot_py312
 
-export MEMORYHPT_RESNET18_FEATURE_ZARR_ROOT=/home/zxwang/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera-resnet18-features
+export MEMORYHPT_RESNET18_FEATURE_ZARR_ROOT=/path/to/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera-resnet18-features
 
 python egomimic/trainHydra.py \
   --config-name=train_zarr_pingti_right_arm_joint_load_dual_camera_history16_camera_only_precomputed_resnet18_scratch20k

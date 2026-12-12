@@ -1,7 +1,0 @@
-export CKPT=/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_jujube_joint_load_dual_camera_trainonly_full0713_07181_resume_step20000_to30000_2026-07-18_21-17-13/checkpoints/step_30000.ckpt
-
-python egomimic/robot/pingti_hpt_joint_receding_rollout.py   --action-representation joint   --port /dev/ttyUSB0   --robot-id bimanual_pingti_follower_right   --camera-type opencv   --camera 4   --camera-key front   --wrist-camera 6   --frequency 30   --query-frequency 25   --resampled-action-len 30   --rollout-blend-steps 5   --rollout-blend-dims pose   --max-steps 2700   --max-joint-delta-deg 10.0   --joint-limit-margin-deg 1.5   --max-gripper-delta 30.0   --lerobot-max-relative-target 20.0   --stuck-action warn   --stuck-window 30   --post-rollout-hold-s 1.0   --action-start-index 0   --print-every 30   --checkpoint "$CKPT"   --enable-motors   --record-video
-
-/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_jujube_joint_load_dual_camera_trainonly_full0713_07181_07191_resume_step30000_to60000_2026-07-19_10-41-24/checkpoints/step_60000.ckpt
-
-export CKPT=/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_pingti_right_arm_joint_load_dual_camera_0628_0629_0630_0701_0702_0703_scratch90k_2026-07-19_20-00-28/checkpoints/step_60000.ckpt

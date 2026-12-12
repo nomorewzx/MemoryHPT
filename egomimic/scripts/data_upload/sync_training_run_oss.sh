@@ -14,6 +14,7 @@ interval_seconds=${4:-300}
 ossutil_bin=${OSSUTIL_BIN:-/usr/local/bin/ossutil}
 python_bin=${MEMORYHPT_PYTHON:-/venv/main/bin/python}
 state_root=${MEMORYHPT_SYNC_STATE_DIR:-/workspace/.memoryhpt_oss_sync}
+oss_parallel=${MEMORYHPT_OSS_PARALLEL:-4}
 
 if [[ ! "$oss_dest" =~ ^oss:// ]]; then
     echo "OSS_DEST must start with oss://" >&2
@@ -77,7 +78,7 @@ sync_checkpoints() {
         echo "[oss-sync] uploading verified checkpoint -> $remote_checkpoint"
         if "$ossutil_bin" cp "$checkpoint" "$remote_checkpoint" \
             --force \
-            --parallel 4; then
+            --parallel "$oss_parallel"; then
             printf '%s\n' "$digest" >"$marker"
         else
             echo "[oss-sync] checkpoint upload failed; will retry: $checkpoint"
@@ -99,7 +100,7 @@ sync_once() {
         --recursive \
         --update \
         --jobs 8 \
-        --parallel 4 \
+        --parallel "$oss_parallel" \
         --exclude '*.ckpt' || result=1
     sync_checkpoints || result=1
     return "$result"

@@ -16,11 +16,11 @@ from tqdm import tqdm
 
 
 DEFAULT_SRC_ROOT = (
-    "/home/zxwang/repos/apricot_human_in_domain/"
+    "data/apricot-human/"
     "egoverse_zarr_apricot_in_domain_merged_part1_part2_part3_part4_min90_ego_view_right_arm"
 )
 DEFAULT_DST_ROOT = (
-    "/home/zxwang/repos/apricot_human_in_domain/"
+    "data/apricot-human/"
     "egoverse_zarr_apricot_in_domain_merged_part1_part2_part3_part4_min90_ego_view_right_arm_smoothrot_w9"
 )
 DEFAULT_POSE_KEY = "right.obs_ee_pose"

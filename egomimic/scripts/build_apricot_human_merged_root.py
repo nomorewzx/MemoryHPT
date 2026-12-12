@@ -6,13 +6,13 @@ from pathlib import Path
 
 
 DEFAULT_OLD_ROOT = Path(
-    "/home/zxwang/repos/apricot_human_in_domain/egoverse_zarr_apricot_in_domain_min90_ego_view_right_arm_landscape"
+    "data/apricot-human/egoverse_zarr_apricot_in_domain_min90_ego_view_right_arm_landscape"
 )
 DEFAULT_PART2_ROOT = Path(
-    "/home/zxwang/repos/apricot_human_in_domain/egoverse_zarr_apricot_in_domain_part2_min90_ego_view_right_arm"
+    "data/apricot-human/egoverse_zarr_apricot_in_domain_part2_min90_ego_view_right_arm"
 )
 DEFAULT_OUTPUT_ROOT = Path(
-    "/home/zxwang/repos/apricot_human_in_domain/egoverse_zarr_apricot_in_domain_merged_min90_ego_view_right_arm_landscape"
+    "data/apricot-human/egoverse_zarr_apricot_in_domain_merged_min90_ego_view_right_arm_landscape"
 )
 
 

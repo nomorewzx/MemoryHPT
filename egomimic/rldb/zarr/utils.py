@@ -76,6 +76,12 @@ class DataSchematic(object):
                         "normalization_source": key_info.get(
                             "normalization_source"
                         ),
+                        # Some conditioning signals contain semantic bits (for
+                        # example target_valid) whose zero value must survive
+                        # preprocessing exactly.  Keep normalization enabled by
+                        # default for backwards compatibility, while allowing a
+                        # schema entry to opt out explicitly.
+                        "normalize": bool(key_info.get("normalize", True)),
                         "shape": None,
                         "embodiment": embodiment_id,
                     }
@@ -228,6 +234,9 @@ class DataSchematic(object):
         norm_keys = []
         norm_keys.extend(self.keys_of_type("proprio_keys", embodiment))
         norm_keys.extend(self.keys_of_type("action_keys", embodiment))
+        norm_keys = [
+            key for key in norm_keys if self.should_normalize(key, embodiment)
+        ]
         if len(norm_keys) == 0:
             logger.warning(
                 f"[NormStats] No proprio/action keys for embodiment={embodiment}"
@@ -460,6 +469,23 @@ class DataSchematic(object):
         """Get action keys for a specific embodiment."""
         return self.keys_of_type("action_keys", embodiment)
 
+    def should_normalize(self, key_name, embodiment):
+        """Return whether a schema key participates in numeric normalization.
+
+        Checkpoints created before the ``normalize`` schema field was added do
+        not have the DataFrame column.  They retain the historical behavior.
+        """
+        if "normalize" not in self.df.columns:
+            return True
+        row = self.df[
+            (self.df["key_name"] == key_name)
+            & (self.df["embodiment"] == embodiment)
+        ]
+        if row.empty:
+            return True
+        value = row.iloc[0].get("normalize", True)
+        return True if pd.isna(value) else bool(value)
+
     def key_shape(self, key, embodiment):
         """
         Get the shape of a specific key.
@@ -508,6 +534,9 @@ class DataSchematic(object):
             ) or key in self.keys_of_type(
                 "action_keys", embodiment
             ) or key in self.keys_of_type("history_action_keys", embodiment):
+                if not self.should_normalize(key, embodiment):
+                    norm_data[key] = tensor
+                    continue
                 row = self.df[
                     (self.df["key_name"] == key)
                     & (self.df["embodiment"] == embodiment)
@@ -581,6 +610,9 @@ class DataSchematic(object):
             ) or key in self.keys_of_type(
                 "action_keys", embodiment
             ) or key in self.keys_of_type("history_action_keys", embodiment):
+                if not self.should_normalize(key, embodiment):
+                    denorm_data[key] = tensor
+                    continue
                 row = self.df[
                     (self.df["key_name"] == key)
                     & (self.df["embodiment"] == embodiment)

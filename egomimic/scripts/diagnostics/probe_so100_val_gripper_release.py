@@ -36,7 +36,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", required=True, help="Checkpoint to evaluate.")
     parser.add_argument(
         "--dataset-root",
-        default="/home/zxwang/so100-ee-cam-egoverse-zarr",
+        default="data/so100-ee-cam",
         help="SO100 zarr root used by the train config.",
     )
     parser.add_argument("--valid-ratio", type=float, default=0.1)

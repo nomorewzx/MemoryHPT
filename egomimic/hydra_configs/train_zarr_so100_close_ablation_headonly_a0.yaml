@@ -13,7 +13,7 @@ defaults:
 name: so100_close_ablation
 description: a0_part12345_30k_so100_full_headonly_1x_steps5k
 ckpt_path: null
-init_from_checkpoint: ${oc.env:SO100_PART12345_30K_CKPT,/home/zxwang/repos/fork_egoverse/EgoVerse/logs/so100_apricot_cotrain/right_arm_human_indomain_part12345_xyz_only_init_part1234_30k_fm_paper_steps150k_2026-05-30_14-09-48/checkpoints/step_30000.ckpt}
+init_from_checkpoint: ${oc.env:SO100_PART12345_30K_CKPT}
 init_from_checkpoint_strict: true
 mode: train
 
@@ -69,4 +69,4 @@ norm_stats:
   sample_frac: 1.0
   num_workers: 4
   save_cache_dir: ${hydra:runtime.output_dir}
-  precomputed_norm_path: ${oc.env:SO100_PART12345_NORM_STATS,/home/zxwang/repos/fork_egoverse/EgoVerse/logs/so100_apricot_cotrain/right_arm_human_indomain_part12345_xyz_only_init_part1234_30k_fm_paper_steps150k_2026-05-30_14-09-48/norm_stats}
+  precomputed_norm_path: ${oc.env:SO100_PART12345_NORM_STATS}

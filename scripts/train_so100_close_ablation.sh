@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source /home/zxwang/miniconda3/bin/activate "${EGO_ENV:-lerobot_py312}"
+# Activate your project environment before running this script.
 
 run="${1:-first2}"
 

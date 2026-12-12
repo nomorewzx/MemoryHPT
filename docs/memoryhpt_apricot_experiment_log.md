@@ -1,348 +1,473 @@
-# MemoryHPT 悬挂杏子实验记录
+# MemoryHPT 实机实验报告：History vs Current Only
 
-最后更新：2026-08-14 CST
+最后更新：2026-08-16 CST
 
-本文记录 SO100 悬挂杏子抓取任务上已经完成和正在进行的 MemoryHPT
-实验。模型结构和 rollout 数据流见
-[hpt_temporal_history.md](hpt_temporal_history.md)，预计算视觉特征方案见
-[precomputed_resnet18_feature_training.md](precomputed_resnet18_feature_training.md)。
+这份报告围绕一个主问题组织：**机器人策略能否从短期视觉历史中获益，而不只依赖当前观测？**
 
-## 1. 记录口径
+我们在两个实机任务上逐步回答这个问题：
 
-- `Success Score = 1`：完成摘取并放入篮子。
-- `Success Score = 0.7`：成功摘下，但没有放入篮子。
-- `Success Score = 0.5`：完成关键中间阶段，例如把杏子置于 gripper
-  中间或已经夹住，但未完成摘取。
-- `Success Score = 0`：失败。
-- “严格成功率”只统计 `Score = 1`；“非零率”统计所有 `Score > 0`。
-- 表中的 training loss 是 Lightning 记录的 epoch 平均训练 loss，不是指定
-  checkpoint 上的 validation loss。当前实验没有 validation，因此不能用该数值单独
-  判断泛化能力，也不应跨输入架构直接比较 loss 的绝对大小。
-- Rollout 数量仍然较少，且没有随机化、盲测或独立重复训练。这里的统计用于工程决策，
-  暂不作为论文级显著性结论。
+1. **Swing Apricot（SO100，小数据集）**：验证 History 相比 Current Only 是否有效，并筛选
+   History 的窗口、模态和视觉 encoder 配置。
+2. **连续采摘多个 Apricot（PingTi，5.381 h 数据）**：沿用 Experiment 1 得到的 History8
+   recipe，引入 query-relative joint action，再次做 History vs Current Only 对比。
 
-## 2. 数据集快照
+模型结构与 rollout 数据流见 [hpt_temporal_history.md](hpt_temporal_history.md)；视觉特征预计算
+方案见 [precomputed_resnet18_feature_training.md](precomputed_resnet18_feature_training.md)。
+
+## 1. 一页结论
+
+### 1.1 两个核心对比
+
+| Experiment | 固定条件 | History model | Current Only | 结果 |
+| --- | --- | ---: | ---: | --- |
+| 1. SO100 Swing Apricot | merged 0807 finetune、相同 rollout protocol | H16-full：`8.4/10` | C：`4.5/10` | History `+3.9/10`；严格成功率 `70% vs 30%` |
+| 2. PingTi 多果连续采摘 | 42k steps、effective batch 32、relative joint、Q25/R30 | H8-Rel：`15/22 = 68.2%` | C-Rel：`3.5/22 = 15.9%` | History `+52.3 pp` 人工归一化得分 |
+
+两个任务的计分单位不同，`8.4/10` 和 `68.2%` 不能直接横向比较；但在各自任务内部，History
+相对 Current Only 的结果方向一致。
+
+### 1.2 两个实验分别解决了什么
+
+- **Experiment 1 解决 History 配置问题**：camera-only visual history 已足够产生强策略；
+  trainable ResNet 明显优于当前 frozen/cached 联合方案；连续 H8 与连续 H16 基本持平，而
+  stride-2 版本明显更差。因此选择连续 **History8**。
+- **Experiment 2 解决 action representation 问题**：相同 History8 下，absolute joint 42k
+  为 `0/12`，query-relative joint 42k 为 `15/22`；固定 relative action 后，History8 又明显
+  优于 Current Only。因此最终收益不能只归因于 relative action，也不能只归因于 history。
+- **Close timing 的边界**：matched 42k 中反复出现“闭爪偏晚，miss 后斜上漂移”的是
+  Current Only。History8 36k 曾出现 close timing 问题，但 History8 42k 没有显示它是主要
+  失败模式。
+- **计算代价**：History8 训练到 42k 约比 Current Only 慢 5 倍；通过 rollout 时的异步
+  ResNet feature cache，真实 policy inference median 只增加 `1.78 ms`。
+
+### 1.3 当前 recipe
+
+```text
+HPT Base
++ trainable ResNet18
++ camera-only continuous History8 TemporalMemory
++ query-anchored relative arm-joint action
++ absolute gripper target
++ async ResNet rollout cache
+```
+
+## 2. 实验主线
+
+```text
+Experiment 1: SO100 Swing Apricot
+
+Current Only vs H16-full
+        ↓  History 明显更好
+只保留 camera history
+        ↓  visual history 本身足以产生最佳单轮结果
+H8 continuous vs H16 continuous vs H16 stride 2
+        ↓  H8 ≈ H16，stride 2 明显更差
+选择：camera-only continuous History8 + trainable ResNet
+
+Experiment 2: PingTi 连续多果采摘
+
+History8 + absolute joint
+        ↓  几何布置变化后表现很差
+History8 + query-relative joint
+        ↓  42k: 15/22
+Current Only + query-relative joint
+        ↓  42k: 3.5/22
+结论：relative action 很重要；固定 relative action 后，History 仍有明显收益
+```
+
+### 2.1 Experiment 1 的配置筛选摘要
+
+| 问题 | 对比 | 观察 | 工程决定 |
+| --- | --- | --- | --- |
+| History 是否有用 | H16-full `8.4/10` vs C `4.5/10` | History 更好 | 保留 TemporalMemory |
+| 非视觉 history 是否必需 | H16-camera-trainable 原摆位 `9.7/10` | camera-only 可达到当前最高单轮分数 | 默认只使用 visual history；不能据此断言 action/load history 无效 |
+| ResNet 能否直接冻结 | cached/frozen `1.5/7` vs trainable `9.7/10` | 联合 frozen/cached 方案很差 | recipe 保留 trainable ResNet |
+| History 多长 | H8 `10.3/13` vs H16 `10.2/13` | 基本持平 | 选择计算更少的 H8 |
+| 能否隔帧延长覆盖 | H16-s2 `2.2/7` | 明显较差 | 保留连续近邻帧 |
+
+### 2.2 Experiment 2 的两条消融轴
+
+| 固定变量 | 改变变量 | 对比 | 回答的问题 |
+| --- | --- | --- | --- |
+| History8、数据、42k | absolute vs relative action | `0/12` vs `15/22` | Action representation 是否影响几何变化下的鲁棒性 |
+| Relative action、数据、42k、Q/R | History8 vs Current Only | `15/22` vs `3.5/22` | Relative action 固定后，TemporalMemory 是否仍有贡献 |
+
+## 3. 公共定义与证据口径
+
+### 3.1 Current Only 与 History model
+
+两类模型的当前输入相同：
+
+- Top camera；
+- wrist camera；
+- 6D joint position（前 5 维 arm joints + gripper）；
+- 6D joint load。
+
+差别只在 temporal path：
+
+- **Current Only**：只使用 query 时刻当前观测。
+- **History8 camera-only**：TemporalMemory 接收最近 8 个连续控制点 `t-7, ..., t` 的双相机
+  feature，即 16 张图像；30 Hz 下跨约 233 ms。历史 joint/load/action 不进入 TemporalMemory。
+- **History16 camera-only**：接收 `t-15, ..., t`，跨约 500 ms。
+- **History16 stride 2**：实际只接收 8 个点 `t-14, t-12, ..., t`，跨约 467 ms。
+
+History8/16 都通过 2-layer cross-attention TemporalMemory 压缩为 16 memory tokens，再交给
+HPT trunk 和相同的 100-step Flow Matching action head。
+
+### 3.2 Absolute 与 query-relative joint action
+
+Absolute joint model 直接预测 6D joint target。Query-relative model 使用：
+
+```text
+arm dims d=0..4: delta[k, d] = target_joint[k, d] - query_joint[d]
+gripper dim d=5: target[k, 5] 保持绝对值
+```
+
+整个 action chunk 的 arm deltas 都以 query 时刻的同一个 joint position 为锚点，不是逐步累加。
+Rollout 先用保存的 query anchor 还原绝对 joint target，再执行 joint-limit、单步变化和 gripper
+safety。Relative target 在训练 transform 中即时生成，不改写原始 EgoVerse Zarr。
+
+### 3.3 评分和限制
+
+- Swing Apricot 使用 rollout-level `0 / 0.5 / 0.7 / 1` score：`1` 表示完成摘取并放入篮子，
+  `0.7` 表示摘下但未放入，`0.5` 表示完成关键中间阶段，`0` 表示失败。
+- 多果任务以单颗果实为机会数，分子允许 `0.5` 等部分分；`15/22` 是人工归一化任务得分，
+  不是严格二元成功率。
+- 所有实验只有一个训练 seed；物理复位、果实位置和初始摆动不能完全一致。
+- 同一多果 rollout 内的多颗果实不是独立样本。
+- 当前没有 validation；Lightning epoch train loss 不能替代闭环实机评估，也不应跨不同 action
+  representation 直接比较绝对值。
+
+## 4. Experiment 1：SO100 Swing Apricot
+
+### 4.1 目标与数据
+
+该任务的核心困难是：第一次接近会使悬挂杏子摆动，策略必须结合当前与历史视觉，隐式估计
+目标运动并决定等待、重新接近或抓取。
 
 | 数据快照 | Episodes | Frames | 30 Hz 时长 | 用途 |
 | --- | ---: | ---: | ---: | --- |
-| 原始 swing 数据 | 152 | 54,869 | 约 30.48 min | 第一轮 scratch 15k |
-| 0807 新增数据 | 27 | 7,983 | 约 4.44 min | 增量数据 |
-| merged 0807 | 179 | 62,852 | 约 34.92 min | 两个 5k finetune 和后续 20k 消融 |
+| 原始 swing | 152 | 54,869 | 30.48 min | scratch 15k |
+| 0807 增量 | 27 | 7,983 | 4.44 min | 增量数据 |
+| merged 0807 | 179 | 62,852 | 34.92 min | finetune 与 20k 消融 |
 
-原始数据的数量由 merged 快照减去 0807 增量得到。当前 merged 数据目录是：
-
-```text
-/home/zxwang/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera
-```
-
-## 3. 模型变体
-
-| ID | Current input | TemporalMemory input / sampling | ResNet18 | 训练图像增强 |
-| --- | --- | --- | --- | --- |
-| C | 双相机、joint position、joint load | 无 | trainable | ColorJitter + ImageNet normalize |
-| H16-full | 双相机、joint position、joint load | 双相机、joint position、joint load、executed action | trainable | ColorJitter + ImageNet normalize |
-| H16-camera-trainable | 双相机、joint position、joint load | 仅双相机 | trainable | ColorJitter + ImageNet normalize |
-| H16-camera-cached | 双相机、joint position、joint load | 仅双相机 | frozen ImageNet backbone | 无在线 ColorJitter；预计算 feature |
-| H8-camera-trainable | 双相机、joint position、joint load | 仅双相机；连续 8 点，`t-7, ..., t` | trainable | ColorJitter + ImageNet normalize |
-| H16-stride2-camera-trainable | 双相机、joint position、joint load | 仅双相机；间隔采样 8 点，`t-14, t-12, ..., t` | trainable | ColorJitter + ImageNet normalize |
-
-H16-full、H16-camera-trainable 和 H16-camera-cached 使用长度 16 的 causal history；
-H8 与 H16 stride 2 的实际输入长度都是 8。所有 history 变体都使用 TemporalMemory。
-Camera-only 并不删除当前时刻的 joint position/load，只是不让它们进入历史窗口；同时
-也不使用 executed-action history。
-
-`H16-stride2-camera-trainable` 这个名称表示约 16-control-step 的时间覆盖范围，并不表示
-模型实际接收 16 个历史采样点。其 `history_horizon=8, history_stride=2`，因此实际输入
-8 个双相机采样点。30 Hz 下，H8 连续窗口跨约 233 ms，H16 stride 2 跨约 467 ms，
-连续 H16 跨约 500 ms。
-
-## 4. 训练结果汇总
-
-| 实验 | 数据与训练方式 | Effective batch | 最后记录的 train loss | 耗时/状态 | Checkpoint |
-| --- | --- | ---: | ---: | --- | --- |
-| C scratch 15k | 原始数据，scratch 15k | 24 | 0.03094 | 约 1 h 54 min | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_scratch15k_2026-07-26_15-54-32/checkpoints/step_15000.ckpt` |
-| H16-full scratch 15k | 原始数据，scratch 15k | 24 | 0.03483 | 约 21 h 56 min | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_scratch15k_2026-08-05_21-44-44/checkpoints/step_15000.ckpt` |
-| C finetune 5k | 从 C 15k 初始化，在 merged 0807 上训练 5k，LR `3e-5` | 24 | 0.02619 | 约 34 min | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_currentonly_merged0807_from15k_finetune5k_2026-08-08_18-49-19/checkpoints/step_5000.ckpt` |
-| H16-full finetune 5k | 从 H16-full 15k 初始化，在 merged 0807 上训练 5k，LR `3e-5` | 24 | 0.02753 | 约 10 h 34 min | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_merged0807_from15k_finetune5k_2026-08-07_22-14-16/checkpoints/step_5000.ckpt` |
-| H16-camera-cached scratch 20k | merged 0807，预计算 ResNet18 feature，micro batch 24 × accumulation 1 | 24 | 0.03391 | 约 2 h 05 min，完成 | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_precomputed_resnet18_scratch20k_mb24x1_2026-08-09_17-31-22/checkpoints/step_20000.ckpt` |
-| H16-camera-trainable scratch 20k | merged 0807，Vast RTX 5090，micro batch 8 × accumulation 3，4 workers | 24 | 0.02208 | 完成 | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k_vast_2026-08-09/checkpoints/step_20000.ckpt` |
-| H8-camera-trainable scratch 20k | merged 0807，Vast RTX 5090，micro batch 8 × accumulation 3，4 workers | 24 | 0.02131 | 约 6 h 09 min，完成 | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history8_camera_only_scratch20k/checkpoints/step_20000.ckpt` |
-| H16-stride2-camera-trainable scratch 20k | merged 0807，Vast RTX 5090，micro batch 8 × accumulation 3，4 workers | 24 | 0.02103 | 约 6 h 16 min，完成 | `logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_stride2_camera_only_scratch20k/checkpoints/step_20000.ckpt` |
-
-H16-camera-cached 的 loss 变化为：
+本地 merged 目录：
 
 ```text
-1.61699 -> 0.18468 -> 0.13645 -> 0.10993
-        -> 0.06644 -> 0.04432 -> 0.03760 -> 0.03391
+/path/to/egoverse-zarr/so100-pick-apricot-swing-joint-load-dual-camera
 ```
 
-H16-camera-trainable 的 loss 变化为：
+### 4.2 History vs Current Only 主对比
+
+| Round | Current Only | Full History16 | 结论 |
+| --- | ---: | ---: | --- |
+| 原始数据 scratch 15k | `1.0/7`；严格成功 `0/7` | `3.2/7`；严格成功 `0/7` | History 更常找到杏子并完成对中，但摘取/放置仍弱 |
+| merged 0807 finetune 5k | `4.5/10`；严格成功 `3/10` | `8.4/10`；严格成功 `7/10` | History `+3.9` score、`+40 pp` 严格成功率 |
+| 两轮描述性合并 | `5.5/17` | `11.6/17` | 两轮方向一致，但 checkpoint 和数据不同，不能视为单一 IID 实验 |
+
+第二轮明显晃动样本中，H16-full 严格成功 `2/3`，Current Only 为 `0/2`。这是 History 对动态
+目标有帮助的直接定性证据，但样本量很小。
+
+### 4.3 History recipe 消融
+
+| 变体 | TemporalMemory input | ResNet | Rollout 摘要 |
+| --- | --- | --- | ---: |
+| H16-full | camera + joint + load + executed action | trainable | `8.4/10` |
+| H16-camera-cached | camera-only | frozen ImageNet + precomputed feature | `1.5/7` |
+| H16-camera-trainable | camera-only | trainable | 原摆位 `9.7/10`；H8 摆位区域复测 `10.2/13` |
+| H8-camera-trainable | 连续 8 点 camera-only | trainable | `10.3/13` |
+| H16-s2-camera-trainable | stride-2 的 8 点 camera-only | trainable | `2.2/7` |
+
+关键边界：
+
+1. H16-camera-trainable 与 H16-full 的初始化/数据暴露顺序不同。因此只能说 visual history
+   **足以**产生强策略，不能说历史 joint/load/action 无效或有害。
+2. H16-camera-cached 同时绑定了 frozen backbone、删除在线 ColorJitter、预计算 feature 和
+   不同训练路径。它证明该联合方案不可直接替代 trainable recipe，不能把全部下降只归因于 freeze。
+3. H8 与 H16 在同一位置区域平均分分别为 `0.792` 和 `0.785`，非零率都是 `13/13`；没有
+   证据表明连续 H16 优于 H8。
+4. H16-s2 与 H8 的训练 loss 几乎重合，但 rollout 明显更差，说明隔帧可能破坏近邻运动线索，
+   也再次说明 train loss 不能决定实机策略优劣。
+
+### 4.4 泛化观察
+
+H16-camera-trainable 在原摆位为 `9.7/10`，但更换位置后出现：
+
+- New Position 1：`0/2`；
+- New Position 2：`0/3`；
+- 第三个位置也观察到策略反复朝近似固定方向移动，但没有完整计分表。
+
+在 H8 本轮位置区域复测同一 H16 checkpoint 时，平均分降至 `0.785`。这构成强烈的
+setup/distribution dependence 证据，但相机姿态、枝条形态和摆幅未被严格控制，不能把它归结
+为单一的“位置过拟合”。
+
+另有对 camera-only History16 的 10k、15k、20k checkpoint 做过人工对比：20k 的运行稳定性和成功率更高。由于没有逐次原始表，本报告只保留这一趋势，不纳入定量汇总。
+
+### 4.5 Experiment 1 结论
+
+Experiment 1 完成了 History recipe 的工程筛选：
 
 ```text
-0.18989 @ 5,118
-0.13128 @ 7,737
-0.09698 @ 10,356
-0.04787 @ 12,975
-0.03411 @ 15,594
-0.02568 @ 18,213
-0.02208 @ 19,999
+camera-only + continuous History8 + trainable ResNet18
 ```
 
-H8-camera-trainable 与 H16-stride2-camera-trainable 的 epoch 平均 loss 如下：
+它也留下一个未解决问题：短期视觉 history 改善动态判断，但不会自动解决训练位置覆盖不足。
+
+## 5. Experiment 2：PingTi 连续采摘多个 Apricot
+
+### 5.1 目标、数据与环境变化
+
+第二个任务要求 PingTi 单臂在 90 s 内连续采摘 4--5 颗塑料杏子。数据由 12 个 LeRobot 数据集
+合并转换而来：
+
+| 项目 | 数值 |
+| --- | ---: |
+| Episodes | 404 |
+| Frames | 581,148 |
+| 30 Hz 时长 | 19,371.6 s / 322.86 min / 5.381 h |
+| 图像 | Top + wrist |
+| 低维观测 | 6D joint position + 6D joint load |
+
+测试时发生了两项非刻意设计的 distribution shift：
+
+1. Top camera 支撑杆被压弯，camera 与 arm base 的相对位置变化约数厘米；wrist camera 不变。
+2. 塑料枝条被重新固定，高度、位置和形态无法精确复原。
+
+这些变化会改变视觉到机器人关节目标的映射。它们提供了有价值的鲁棒性压力测试，但不是可
+精确复现的受控 OOD benchmark。
+
+### 5.2 训练对齐
+
+三个模型都使用 RTX 5090、BF16、micro batch 16、gradient accumulation 2，即 effective batch
+32。配置的完整目标是 `138,694` optimizer steps，使数据暴露量与 swing merged 20k 对齐：
 
 ```text
-step       2,618    5,237    7,856   10,475   13,094   15,713   18,332   19,999
-H8       1.53071  0.17250  0.12904  0.08010  0.04329  0.03094  0.02405  0.02131
-H16-s2   1.50053  0.17573  0.12755  0.08460  0.04366  0.03073  0.02383  0.02103
+swing:  20,000 × 24 / 62,852 ≈ 7.64 passes
+PingTi: 138,694 × 32 / 581,148 ≈ 7.64 passes
 ```
 
-两条 loss 曲线几乎重合，但后文的实机 rollout 表现差异很大。这再次说明 imitation
-training loss 只能反映训练分布上的 action-fitting，不能代替闭环控制评估。
+实际训练均提前停止：H8-Abs 保留到 54k、H8-Rel 到 48k、C-Rel 到 66k。用于主要对比的 42k
+只相当于约 2.31 passes，但 H8-Rel 与 C-Rel 的数据暴露量完全相同。
 
-## 5. 第一轮 rollout：原始数据 scratch 15k
+| 模型 | History | Action | Parameters | 主要评估 checkpoint |
+| --- | --- | --- | ---: | ---: |
+| H8-Abs | camera-only continuous H8 | absolute joint | 46,424,646 | 42k、54k |
+| H8-Rel | camera-only continuous H8 | query-relative arm + absolute gripper | 46,424,646 | 36k、42k |
+| C-Rel | 无 | query-relative arm + absolute gripper | 44,309,574 | 42k |
 
-### 5.1 Current-only
+### 5.3 Action representation 消融
 
-| Rollout ID | Score | Note |
+固定 History8 后：
+
+| Model/checkpoint | Rollouts | Score / opportunities | 主要观察 |
+| --- | ---: | ---: | --- |
+| H8-Abs 42k | 3 | `0/12` | 接近本身存在明显问题 |
+| H8-Abs 54k | 4 | `1/18 = 5.6%` | 训练更久仍然很差 |
+| H8-Rel 36k | 3 | `1/12 = 8.3%` | 能正确接近，但 close timing 不稳定 |
+| H8-Rel 42k | 5 | `15/22 = 68.2%` | 接近、采摘和连续执行显著改善 |
+
+旧 Current-only absolute 64-block checkpoint 在原布置下曾有约 78% 成功率，新布置下人工汇总
+为 `0/15`。因为其模型规模、数据和训练路径都不同，它只能作为 absolute policy 对几何变化
+敏感的背景证据，不属于受控对比。
+
+H8-Abs 42k 与 H8-Rel 42k 没有 matched physical reset，因此仍不能隔离所有环境变化；但差距
+足以支持把 query-relative joint action 纳入当前工程 recipe。
+
+H8-Abs 30k 也做过较早期的定性 rollout，整体表现较差；由于没有完整逐次表，不纳入上表。
+
+### 5.4 固定 relative action 后：History vs Current Only
+
+两组使用相同数据、42k optimizer steps、effective batch 32、query-relative joint target，且
+rollout 都为 30 Hz、Q25、R30、执行 25 steps、blend 5。
+
+| 模型 | Scored rollouts | Score / opportunities | 归一化得分 |
+| --- | ---: | ---: | ---: |
+| H8-Rel 42k | 5 | 15/22 | **68.2%** |
+| C-Rel 42k | 5 | 3.5/22 | 15.9% |
+| 差值 | — | +11.5/22 | **+52.3 pp** |
+
+Current Only 的重复失败模式是：初始接近有时正确，但 close 偏晚；miss 后逐渐斜上漂移，最终
+失去目标。这个 close timing 结论属于 **C-Rel 42k**。H8-Rel 36k 曾出现同类问题，但 H8-Rel
+42k 的人工记录没有显示它是主要失败模式。
+
+另有一段 H8-Rel 42k 连续完成 4 次采摘的视频用于展示。它没有写入原始五次计分表，因此不
+追加到 `15/22` 的分母。
+
+### 5.5 训练与 rollout 计算代价
+
+| 指标 | C-Rel 42k | H8-Rel 42k |
+| --- | ---: | ---: |
+| 5090 训练到 42k | 约 2 h 58 min | 约 14 h 50 min |
+| 相对训练耗时 | 1× | 约 5× |
+| RTX 5080 policy inference median | 33.98 ms | 35.76 ms |
+| Policy inference p95 | 58.56 ms | 40.64 ms |
+| Query-step loop median | 41.64 ms | 43.68 ms |
+| Non-query loop median | 7.46 ms | 7.95 ms |
+| History enqueue median | — | 0.017 ms |
+
+训练变慢主要是因为一个 History8 sample 要对 8 个双相机时间点进行可反向传播的 ResNet
+编码。Rollout 每个 observation 只异步编码一次并写入 feature cache，所以 inference median
+只增加 `1.78 ms`。C-Rel p95 反而更高，说明这些少量实机日志含有调度 outlier；不能据此认为
+History8 架构在尾延迟上更快。
+
+### 5.6 Experiment 2 结论
+
+Experiment 2 得到两层互相独立的工程证据：
+
+1. 固定 History8，relative joint action 比 absolute joint action 更能承受测试几何变化。
+2. 固定 relative joint action，History8 明显优于 Current Only。
+
+因此当前结果不是“只要 relative action 就够了”，而是支持：
+
+```text
+短期视觉历史 + query-relative action
+```
+
+## 6. 跨实验结论与边界
+
+### 6.1 可以支持的结论
+
+1. History 相对 Current Only 的正向结果在两个机器人/任务上重复出现：SO100 swing
+   `8.4/10 vs 4.5/10`，PingTi 多果 `15/22 vs 3.5/22`。
+2. Experiment 1 支持连续 H8 作为当前 visual-history sweet spot；没有证据表明 H16 更好，
+   而纯 stride-2 会明显伤害表现。
+3. Camera-only history 足以得到强策略，但现有数据不能证明历史 action/load/proprio 没有贡献。
+4. 通用 ImageNet ResNet 直接 frozen/cached 的联合方案效果差；当前 recipe 必须保留 trainable
+   ResNet。Task-adapted encoder 冻结后再预计算仍是尚未完成的独立实验。
+5. Experiment 2 支持 query-relative joint action 对相机/枝条几何变化下的鲁棒性很重要。
+6. Async ResNet cache 将 History 的主要额外代价限制在训练阶段，部署延迟只小幅增加。
+
+### 6.2 不能从当前数据推出的结论
+
+- 不能把两个任务的 score 当成同一种严格成功率。
+- 不能声称 History8 已经在任意 camera/branch/fruit 位置上泛化。
+- 不能声称非视觉 history 无效。
+- 不能把 frozen/cached 的全部下降只归因于 ResNet freeze。
+- 不能把 close timing 概括成 H8-Rel 42k 的主要问题。
+- 不能用未 rollout 的 H8-Rel 48k 或 C-Rel 66k 推断更长训练后的结果。
+- 不能从单 seed、少量 rollout 得到论文级统计显著性结论。
+
+## 7. 下一步优先级
+
+1. 使用相同物理 protocol 评估 H8-Rel 48k 与 C-Rel 66k，作为 checkpoint/训练时长曲线；
+   架构主对比仍保留 matched 42k。
+2. 在同一个 H8-Rel 42k 上测试 `query-frequency=25/15/10`，分别记录完整成功、第一次 miss
+   后恢复率、control deadline miss 和运动连续性。
+3. 收集 policy 进入失败状态后的人类接管/恢复数据，而不是只增加同分布的成功示范；错误
+   动作本身不作为专家标签。
+4. 下地前建立 camera offset、枝条高度/深度、果实分布、光照和摆幅分层的 held-out setup，
+   采用交替模型顺序和 matched reset。
+5. 验证“先获得 task-adapted ResNet，再冻结同一个 encoder 并预计算 current/history
+   features”的两阶段训练，降低后续 History 消融成本。
+6. Protocol 稳定后，再做 `camera + executed action`、`camera + proprio`、`camera + load`
+   以及“连续 H8 + 少量更早稀疏帧”的消融。
+
+---
+
+## Appendix A. Experiment 1 逐次 rollout
+
+### A.1 原始数据 scratch 15k
+
+Current Only：
+
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 0.5 |  |
 | 2 | 0 | 杏子被碰下，没有观察到 gripper close |
 | 3 | 0 | 无法将杏子置于 gripper 中间 |
 | 4 | 0 | 用 gripper 下端碰掉杏子；没有稳定对中，也没有 close |
 | 5 | 0.5 | 已夹住杏子，但无法摘下 |
-| 6 | 0 | 无法将杏子置于 gripper 中间；最长 450 steps/15 s |
-| 7 | 0 | 无法将杏子置于 gripper 中间；最长 450 steps/15 s |
+| 6 | 0 | 无法对中；最长 450 steps/15 s |
+| 7 | 0 | 无法对中；最长 450 steps/15 s |
 
-汇总：`1.0/7`，平均分 `0.143`，严格成功率 `0/7`，非零率 `2/7`。
+汇总：`1.0/7`，严格成功 `0/7`，非零 `2/7`。
 
-### 5.2 Full History 16
+Full History16：
 
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 0.5 | 杏子位于 gripper 中间偏下，未能摘下，最终碰落 |
-| 2 | 0.5 | 杏子位于 gripper 中间偏下，未能摘下，最终碰落 |
-| 3 | 0.5 | 杏子位于 gripper 中间偏下，未能摘下，最终碰落 |
+| 2 | 0.5 | 同上 |
+| 3 | 0.5 | 同上 |
 | 4 | 0.7 | 成功摘下，但没有放入篮子 |
-| 5 | 0.5 | 杏子位于 gripper 中间偏下，未能摘下，最终碰落 |
-| 6 | 0.5 | 杏子位于 gripper 中间偏下，未能摘下，最终碰落 |
-| 7 | 0 | 无法将杏子置于 gripper 中间 |
+| 5 | 0.5 | 对中但未能摘下，最终碰落 |
+| 6 | 0.5 | 对中但未能摘下，最终碰落 |
+| 7 | 0 | 无法对中 |
 
-汇总：`3.2/7`，平均分 `0.457`，严格成功率 `0/7`，非零率 `6/7`。
+汇总：`3.2/7`，严格成功 `0/7`，非零 `6/7`。
 
-第一轮的工程观察是：H16-full 更经常找到杏子并完成 gripper 对中，但抓紧、摘取和
-放置仍然是主要失败阶段。
+### A.2 merged 0807 finetune 5k
 
-## 6. 第二轮 rollout：merged 0807 finetune 5k
+Full History16：
 
-### 6.1 Full History 16
-
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 1 |  |
 | 2 | 1 |  |
-| 3 | 0.7 | 成功摘下，但没有放入篮子 |
+| 3 | 0.7 | 摘下但未放入篮子 |
 | 4 | 1 |  |
 | 5 | 1 |  |
-| 6 | 0.7 | 成功摘下，但没有放入篮子 |
+| 6 | 0.7 | 摘下但未放入篮子 |
 | 7 | 1 |  |
 | 8 | 1 | 明显晃动 |
 | 9 | 0 | 明显晃动；触碰后杏子位于 gripper 右外侧 |
 | 10 | 1 | 明显晃动 |
 
-汇总：`8.4/10`，平均分 `0.840`，严格成功率 `7/10`，非零率 `9/10`。
-在标注为“明显晃动”的 3 次中，严格成功 `2/3`。
+汇总：`8.4/10`，严格成功 `7/10`，非零 `9/10`。
 
-### 6.2 Current-only
+Current Only：
 
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
-| 1 | 0.5 | 已将杏子置于 gripper 中间，但没有正确 close |
-| 2 | 0.5 | 已将杏子置于 gripper 中间，但没有正确 close |
+| 1 | 0.5 | 已对中，但没有正确 close |
+| 2 | 0.5 | 已对中，但没有正确 close |
 | 3 | 0 |  |
 | 4 | 1 |  |
 | 5 | 1 |  |
-| 6 | 0.5 | 已将杏子置于 gripper 中间，但没有正确 close |
+| 6 | 0.5 | 已对中，但没有正确 close |
 | 7 | 0 |  |
 | 8 | 0 | 明显晃动 |
 | 9 | 1 |  |
 | 10 | 0 | 明显晃动；触碰后杏子位于 gripper 右外侧 |
 
-汇总：`4.5/10`，平均分 `0.450`，严格成功率 `3/10`，非零率 `6/10`。
-在标注为“明显晃动”的 2 次中，严格成功 `0/2`。
+汇总：`4.5/10`，严格成功 `3/10`，非零 `6/10`。
 
-### 6.3 同轮直接对比
+### A.3 Frozen/cached camera-only History16
 
-| 指标 | Current-only | Full History 16 | H16 - Current |
-| --- | ---: | ---: | ---: |
-| 总分 | 4.5/10 | 8.4/10 | +3.9 |
-| 平均分 | 0.450 | 0.840 | +0.390 |
-| 严格成功率 | 30% | 70% | +40 pp |
-| 非零率 | 60% | 90% | +30 pp |
-
-这轮结果强烈支持 TemporalMemory/history 对该动态任务有实际收益，尤其是在目标摆动时。
-但样本量只有每模型 10 次，尚不能写成具有统计显著性的最终结论。
-
-## 7. 两轮结果的描述性合并
-
-| 指标 | Current-only | Full History 16 | H16 - Current |
-| --- | ---: | ---: | ---: |
-| 总分 | 5.5/17 | 11.6/17 | +6.1 |
-| 平均分 | 0.324 | 0.682 | +0.359 |
-| 严格成功 | 3/17 | 7/17 | +4 次 |
-| 非零结果 | 8/17 | 15/17 | +7 次 |
-
-该合并仅用于观察结果方向是否跨轮次一致。两轮使用了不同 checkpoint：第一轮是原始数据
-scratch 15k，第二轮是 merged 0807 finetune 5k，因此不能把 17 次当作同一个固定模型的
-独立同分布试验。两轮方向一致：H16-full 的平均分和非零率都高于 current-only。
-
-## 8. Camera-only + frozen/cached ResNet 联合变体
-
-该实验同时改变了多个变量：
-
-1. history 从 camera + joint position + load + executed action 改为 camera-only；
-2. ResNet18 从 trainable 改为 frozen ImageNet backbone；
-3. 删除在线 ColorJitter，训练改读预计算 FP16 feature；
-4. 使用 merged 数据 scratch 20k，而最佳 H16-full 是 15k + finetune 5k 的路径。
-
-因此它不是纯粹的 camera-only 消融，也不是纯粹的 freeze/unfreeze 消融。
-
-截至当前已经完成 7 次有效 rollout，第 8 行尚未记录结果，因此不计入分母：
-
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 1 |  |
-| 2 | 0.5 | 将杏子置于 gripper 中间，但没有 close |
+| 2 | 0.5 | 已对中，但没有 close |
 | 3 | 0 |  |
 | 4 | 0 |  |
 | 5 | 0 |  |
 | 6 | 0 |  |
 | 7 | 0 |  |
 
-汇总：`1.5/7`，平均分 `0.214`，严格成功率 `1/7`，非零率 `2/7`。
+汇总：`1.5/7`，严格成功 `1/7`，非零 `2/7`。第 8 行未记录结果，不计入分母。
 
-若按上一轮的 10 次 protocol 继续，即使第 8--10 次全部成功，最终总分最多也是
-`4.5/10`，仍会低于 H16-full 的
-`8.4/10`。目前只能得出“camera-only + frozen/cached ResNet 这个组合效果较差”，不能判断
-性能下降分别由 frozen ResNet、删除非视觉 history、删除图像增强或训练路径中的哪一项导致。
+### A.4 Trainable camera-only History16 原摆位
 
-## 9. Vast trainable-ResNet camera-only 单变量消融
-
-目标模型是 **trainable ResNet + camera-only History 16**。它保留原始 RGB、trainable
-ResNet18 和在线 ColorJitter，仅从 TemporalMemory 中删除 joint/load/action history，因而是
-判断非视觉 history 是否贡献性能的关键实验。
-
-训练已于 2026-08-10 01:19:47 CST 正常完成：
-
-- 状态：达到 `20,000/20,000` steps；
-- 最终 epoch 平均 loss：`0.02208 @ step 19,999`；
-- 速度：约每 2,500 steps 用 1 h 27 min；
-- 未发现 Traceback、CUDA OOM 或 NaN；
-- `step_20000.ckpt` 和 `last.ckpt` 均已验证为 `global_step=20000`。
-
-远端 run 目录：
-
-```text
-/workspace/MemoryHPT_train/logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k
-```
-
-远端 artifact：
-
-```text
-oss://egovideozxwang/memoryhpt-training-artifacts/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k/
-```
-
-最终 checkpoint：
-
-```text
-/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k_vast_2026-08-09/checkpoints/step_20000.ckpt
-```
-
-```text
-oss://egovideozxwang/memoryhpt-training-artifacts/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k/checkpoints/step_20000.ckpt
-```
-
-Checkpoint 大小为 558,054,626 bytes，SHA-256 为：
-
-```text
-5fe83cf6dc9111b4d61aa411ab3c78fd3aa8da55cdd3ac6de045b409463cc92e
-```
-
-运维事件：训练完成后，自动退租 watcher 成功验证了本地 20k checkpoint，但最终 OSS
-同步超过了预设的 30 分钟超时。Watcher 按 fail-closed 规则 stop 了实例，导致
-`step_20000.ckpt` 的 multipart 上传中断；`last.ckpt` 已完整上传。2026-08-10 08:27 CST
-从 OSS 的 `last.ckpt` 恢复并验证 `global_step=20000` 后，已补传标准命名的
-`step_20000.ckpt`，完成 OSS 回读 SHA-256 校验，并清理两条未完成 multipart upload。
-
-恢复记录位于 OSS 根目录的 `recovery_success.json`。
-
-### 9.1 Rollout 结果
-
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 1 |  |
-| 2 | 0.7 | 成功摘下，但没有放入篮子 |
+| 2 | 0.7 | 摘下但未放入篮子 |
 | 3 | 1 |  |
 | 4 | 1 |  |
 | 5 | 1 |  |
 | 6 | 1 |  |
 | 7 | 1 |  |
-| 8 | 1 | 明显晃动；机械臂有暂停等待迹象，第一次未抓住，调整后成功 pick and place |
-| 9 | 1 | 明显晃动；机械臂有暂停等待迹象，待晃动幅度变小后成功 pick and place |
-| 10 | 1 | 明显晃动；机械臂有暂停等待迹象，待晃动幅度变小后成功 pick and place |
+| 8 | 1 | 明显晃动；第一次未抓住，调整后成功 |
+| 9 | 1 | 明显晃动；等待摆幅变小后成功 |
+| 10 | 1 | 明显晃动；等待摆幅变小后成功 |
 
-汇总：总分 `9.7/10`，平均分 `0.970`，严格成功率 `9/10`，非零率 `10/10`。
-这是当前所有已记录模型中的最高平均分。三次明确标注为
-“明显晃动”的 rollout 全部严格成功（`3/3`）。
+逐行复算为 `9.7/10`，严格成功 `9/10`。早期人工汇总曾写 `9.3/10`，本文采用逐行复算值。
 
-原始人工汇总曾写作 `9.3/10`；按上表逐行分数重新计算为 `9.7/10`，本文统一采用可审计的
-逐行复算结果。
+### A.5 History 长度与 stride follow-up
 
-“暂停等待”是重要的定性现象，但仅凭人工观察不能证明模型显式估计了摆动状态。后续可将
-录像与 rollout JSONL 中的 action command 对齐，检查暂停期间是否输出近零速度/小幅动作，
-以及重新接近是否发生在视觉摆幅下降之后。
+H8：
 
-### 9.2 与现有模型的同轮级汇总对比
-
-| 模型 | 训练方式 | 平均分 | 严格成功率 | 非零率 |
-| --- | --- | ---: | ---: | ---: |
-| Current-only | 15k + merged finetune 5k | 0.450 | 3/10 | 6/10 |
-| H16-full | 15k + merged finetune 5k | 0.840 | 7/10 | 9/10 |
-| H16-camera-trainable | merged scratch 20k | **0.970** | **9/10** | **10/10** |
-| H16-camera-cached | merged scratch 20k | 0.214 | 1/7 | 2/7 |
-
-H16-camera-trainable 相比 H16-full 高 `0.13` 平均分，相比 current-only 高 `0.52`。
-但它与 H16-full 的初始化/数据暴露顺序不同，而且每个模型只有一次训练 seed 和少量 rollout，
-因此目前可以说“camera-only visual history 足以得到当前最佳结果”，不能进一步断言
-joint/load/action history 无效或有害。
-
-H16-camera-trainable 与 H16-camera-cached 都是 merged 数据上 camera-only scratch 20k，
-两者的巨大差距说明冻结/预计算视觉路径、缺少在线 ColorJitter 或相关训练差异至少有一项
-严重影响了效果。由于这两个变化仍然绑定在一起，也不能把全部差距单独归因给 ResNet freeze。
-
-## 10. History 长度与采样步幅消融
-
-### 10.1 实验设置
-
-这一轮比较以下三个 camera-only、trainable-ResNet 模型：
-
-| 简称 | 实际历史采样 | 时间覆盖（30 Hz） | 训练 |
-| --- | --- | ---: | --- |
-| H8 | 8 个连续采样点：`t-7, ..., t` | 约 233 ms | merged 0807，scratch 20k |
-| H16-s2 | 8 个间隔采样点：`t-14, t-12, ..., t` | 约 467 ms | merged 0807，scratch 20k |
-| H16 | 16 个连续采样点：`t-15, ..., t` | 约 500 ms | merged 0807，scratch 20k |
-
-三者都只把双相机放入 TemporalMemory；当前时刻的 joint position/load 仍保留，历史
-joint/load/action 均不使用。TemporalMemory 都使用 16 个 learned memory queries、2 层
-cross-attention，其余核心模型配置保持一致。H8 和 H16-s2 使用相同 seed、effective batch
-24 和 20k optimizer steps；H16 是第 9 节已经完成的 20k checkpoint。
-
-由于悬挂杏子的物理位置、初始摆动和每次复位不能精确复制，以下属于“相同位置区域、相同
-rollout 参数”的 follow-up，而不是严格逐次配对的随机盲测。H16 的这一轮结果不能与第
-9.1 节不同摆位下的 `9.7/10` 直接合并。
-
-### 10.2 H8 rollout
-
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 0.5 |  |
 | 2 | 0.7 |  |
@@ -358,27 +483,25 @@ rollout 参数”的 follow-up，而不是严格逐次配对的随机盲测。H1
 | 12 | 1 | 明显晃动 |
 | 13 | 1 | 明显晃动 |
 
-汇总：总分 `10.3/13`，平均分 `0.792`，严格成功率 `6/13`（46.2%），非零率
-`13/13`（100%）。三次明确标注为明显晃动的 rollout 均严格成功（`3/3`）。
+汇总：`10.3/13`，严格成功 `6/13`，非零 `13/13`。
 
-### 10.3 H16 stride 2 rollout
+H16 stride 2：
 
-| Rollout ID | Score | Note |
-| ---: | ---: | --- |
-| 1 | 0.7 |  |
-| 2 | 0 |  |
-| 3 | 0 |  |
-| 4 | 0 |  |
-| 5 | 1 |  |
-| 6 | 0.5 |  |
-| 7 | 0 |  |
+| ID | Score |
+| ---: | ---: |
+| 1 | 0.7 |
+| 2 | 0 |
+| 3 | 0 |
+| 4 | 0 |
+| 5 | 1 |
+| 6 | 0.5 |
+| 7 | 0 |
 
-汇总：总分 `2.2/7`，平均分 `0.314`，严格成功率 `1/7`（14.3%），非零率
-`3/7`（42.9%）。该组只完成 7 次，样本量小于另外两组。
+汇总：`2.2/7`，严格成功 `1/7`，非零 `3/7`。
 
-### 10.4 H16 在 H8 摆位区域的重新测试
+H16 在 H8 摆位区域复测：
 
-| Rollout ID | Score | Note |
+| ID | Score | Note |
 | ---: | ---: | --- |
 | 1 | 0.7 |  |
 | 2 | 0.7 |  |
@@ -394,75 +517,201 @@ rollout 参数”的 follow-up，而不是严格逐次配对的随机盲测。H1
 | 12 | 1 |  |
 | 13 | 1 | 明显晃动 |
 
-汇总：总分 `10.2/13`，平均分 `0.785`，严格成功率 `5/13`（38.5%），非零率
-`13/13`（100%）。两次明确标注为明显晃动的 rollout 均严格成功（`2/2`）。
+汇总：`10.2/13`，严格成功 `5/13`，非零 `13/13`。
 
-### 10.5 同轮描述性比较
+## Appendix B. Experiment 2 逐次 rollout
 
-| 模型 | Rollouts | 总分 | 平均分 | 严格成功率 | 非零率 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| H8 | 13 | 10.3/13 | **0.792** | **6/13（46.2%）** | **13/13（100%）** |
-| H16 | 13 | 10.2/13 | 0.785 | 5/13（38.5%） | 13/13（100%） |
-| H16-s2 | 7 | 2.2/7 | 0.314 | 1/7（14.3%） | 3/7（42.9%） |
+### B.1 History8 Absolute 42k / 54k
 
-这轮数据支持以下工程判断：
+H8-Abs 42k：
 
-1. H8 与连续 H16 基本持平：平均分只差 `0.008`，两者非零率都是 100%。当前数据不支持
-   “16 个连续历史点优于 8 个”的结论；对该位置区域，约 233 ms 的密集视觉历史可能已经
-   包含足够的短期运动信息。
-2. H16-s2 明显较差。它与 H8 的实际输入采样点数相同、与 H16 的时间覆盖接近，而且训练
-   loss 与 H8 几乎重合，因此问题不像是简单的优化失败。可能原因包括隔帧采样损失短时运动
-   连续性、相邻帧速度线索变弱，或模型/rollout 对 stride 的敏感性。
-3. 仍不能把 H16-s2 的下降确定归因于 stride：该组只有 7 次 rollout，且测试顺序、杏子
-   精确位置和初始摆幅没有随机化控制。需要 matched reset 和更多重复才可形成统计结论。
-4. 在 H8 与 H16 效果相当的前提下，H8 训练和 rollout 的视觉历史计算/缓存更少，因此选用
-   H8 进入“PingTi 连续采摘多个杏子”任务是合理的工程选择。
+| ID | Score / Total | Note |
+| ---: | ---: | --- |
+| 1 | 0/4 | 接近本身存在问题 |
+| 2 | 0/4 | 接近本身存在问题 |
+| 3 | 0/4 | 接近本身存在问题 |
 
-### 10.6 摆位泛化与可能的过拟合
+H8-Abs 54k：
 
-H16-camera-trainable 曾在第 9.1 节的原位置取得 `9.7/10`，但随后更换位置后出现：
+| ID | Score / Total |
+| ---: | ---: |
+| 1 | 1/4 |
+| 2 | 0/3 |
+| 3 | 0/5 |
+| 4 | 0/6 |
 
-- New Position 1：`0/2`；
-- New Position 2：`0/3`；
-- 在第三个新位置也观察到策略反复向近似固定方向/位置移动，但没有记录成完整的定量
-  rollout 表，因此不计入 `0/5`。
+### B.2 History8 Relative 36k / 42k
 
-在 H8 本轮位置区域重新测试同一个 H16 checkpoint 时，平均分下降到 `0.785`。这些结果
-说明模型对目标空间位置/场景分布非常敏感，与 position-specific overfitting 或训练数据位置
-覆盖不足一致；但由于相机姿态、枝条形态、初始摆幅和 rollout 顺序没有严格控制，目前应称为
-“强烈的分布依赖证据”，而不是已经证明的单一过拟合机制。
+H8-Rel 36k：
 
-另有 10k、15k、20k H16 checkpoints 的人工比较：20k 的运行稳定性与成功率观察上更高；
-由于没有留下逐次 score 表，此观察只作为定性记录，不纳入上述汇总。
+| ID | Score / Total | Note |
+| ---: | ---: | --- |
+| 1 | 0/4 | 正确接近，但 close timing 不对 |
+| 2 | 0/4 | 正确接近，但 close timing 不对 |
+| 3 | 1/4 | 正确接近，但 close timing 不对 |
 
-## 11. 当前结论与下一步
+H8-Rel 42k：
 
-当前可以支持的结论：
+| ID | Score / Total |
+| ---: | ---: |
+| 1 | 1.5/4 |
+| 2 | 4/4 |
+| 3 | 2/5 |
+| 4 | 4/4 |
+| 5 | 3.5/5 |
 
-1. 在两轮 rollout 中，H16-full 相比 current-only 都显示出更强的目标定位和任务完成能力；
-2. 在 merged 0807 finetune 对比中，H16-full 为 `8.4/10`，current-only 为 `4.5/10`，
-   是目前最强的直接对比证据；
-3. camera-only + frozen/cached ResNet 仅为 `1.5/7`，说明该联合简化不能替代现有
-   H16-full，但不能据此确定是哪项改动造成下降；
-4. trainable ResNet + camera-only History 16 在原摆位达到 `9.7/10`，说明 visual
-   history 本身足以在本任务中产生很强的策略，但 matched-position follow-up 只有
-   `10.2/13`，且新位置为 `0/5`，因此不能把 `9.7/10` 解释为跨位置泛化能力；
-5. 三次明显晃动场景均成功，且观察到暂停等待/重新调整行为，是 Visual History 帮助动态
-   目标处理的有价值定性证据，后续应通过 action log 和更多受控 rollout 验证；
-6. H8 与连续 H16 在本轮位置区域的平均分分别为 `0.792` 和 `0.785`，目前没有证据表明
-   连续 H16 优于 H8；
-7. H16 stride 2 只有 `0.314`，但其 loss 与 H8 几乎相同，说明 training loss 与 rollout
-   成功率并不单调对应，所有架构判断必须以相同 protocol 的实机 rollout 为准。
+### B.3 Current Only Relative 42k
 
-下一步优先级：
+| ID | Score / Total | Note |
+| ---: | ---: | --- |
+| 1 | 2.5/4 |  |
+| 2 | 0/4 | 斜上方小幅运动，最终失去目标 |
+| 3 | 0/4 | 重新对准后 close 偏晚；多次 miss 后斜上漂移 |
+| 4 | 1/5 | 首颗成功；下一颗 close timing 不对，随后斜上漂移 |
+| 5 | 0/5 | 初始快速接近；close miss 后无法恢复 |
 
-1. 保留本轮对应录像/JSONL，并对“暂停等待”片段进行 action/视觉时序对齐；
-2. 对 H16-camera-trainable 增加受控的明显摆动 rollout，并与 current-only/H16-full
-   使用匹配的初始摆幅和随机顺序进行对比；
-3. 在下一任务优先采用 H8，同时扩大目标位置、枝条、相机视角和初始摆幅的覆盖；
-4. 根据结果决定是否继续做 `camera + action`、`camera + load`、`camera + proprio`
-   的逐模态消融；
-5. 若要单独判断冻结 ResNet 的影响，补充 matched no-ColorJitter baseline，或构建
-   H16-full + frozen/cached ResNet；
-6. 后续正式比较应固定目标位置分层、初始摆幅分层、相机、Q/R/blend、安全阈值、最大
-   rollout 时间和评分规则，并增加随机种子与 rollout 数量。
+## Appendix C. 训练、loss 与 checkpoint 索引
+
+### C.1 Experiment 1 训练汇总
+
+| 实验 | 数据/训练 | Effective batch | 最后 epoch train loss | 耗时/状态 |
+| --- | --- | ---: | ---: | --- |
+| C scratch 15k | 原始数据 | 24 | 0.03094 | 约 1 h 54 min |
+| H16-full scratch 15k | 原始数据 | 24 | 0.03483 | 约 21 h 56 min |
+| C finetune 5k | merged，从 C 15k，LR `3e-5` | 24 | 0.02619 | 约 34 min |
+| H16-full finetune 5k | merged，从 H16 15k，LR `3e-5` | 24 | 0.02753 | 约 10 h 34 min |
+| H16-camera-cached 20k | merged，micro batch 24×1 | 24 | 0.03391 | 约 2 h 05 min |
+| H16-camera-trainable 20k | merged，RTX 5090，8×3 | 24 | 0.02208 | 完成 |
+| H8-camera-trainable 20k | merged，RTX 5090，8×3 | 24 | 0.02131 | 约 6 h 09 min |
+| H16-s2-camera-trainable 20k | merged，RTX 5090，8×3 | 24 | 0.02103 | 约 6 h 16 min |
+
+H8 与 H16 stride 2 的 epoch loss：
+
+```text
+step       2,618    5,237    7,856   10,475   13,094   15,713   18,332   19,999
+H8       1.53071  0.17250  0.12904  0.08010  0.04329  0.03094  0.02405  0.02131
+H16-s2   1.50053  0.17573  0.12755  0.08460  0.04366  0.03073  0.02383  0.02103
+```
+
+关键 checkpoints：
+
+```text
+# Current Only scratch 15k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_scratch15k_2026-07-26_15-54-32/checkpoints/step_15000.ckpt
+
+# Full History16 scratch 15k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_scratch15k_2026-08-05_21-44-44/checkpoints/step_15000.ckpt
+
+# Current Only merged finetune 5k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_currentonly_merged0807_from15k_finetune5k_2026-08-08_18-49-19/checkpoints/step_5000.ckpt
+
+# Full History16 merged finetune 5k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_merged0807_from15k_finetune5k_2026-08-07_22-14-16/checkpoints/step_5000.ckpt
+
+# Frozen/cached camera-only History16 20k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_precomputed_resnet18_scratch20k_mb24x1_2026-08-09_17-31-22/checkpoints/step_20000.ckpt
+
+# Trainable camera-only History16 20k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_camera_only_scratch20k_vast_2026-08-09/checkpoints/step_20000.ckpt
+
+# Trainable camera-only History8 20k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history8_camera_only_scratch20k/checkpoints/step_20000.ckpt
+
+# Trainable camera-only History16 stride 2 20k
+logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_history16_stride2_camera_only_scratch20k/checkpoints/step_20000.ckpt
+```
+
+Trainable H16 camera-only 20k 的 SHA-256：
+
+```text
+5fe83cf6dc9111b4d61aa411ab3c78fd3aa8da55cdd3ac6de045b409463cc92e
+```
+
+### C.2 Experiment 2 训练汇总
+
+| 实验 | 最后保留/验证的 step | Epoch average train loss | 42k wall time |
+| --- | ---: | --- | ---: |
+| H8-Abs | 54k checkpoint；日志到 54,482 | `0.28150 @ 18,160`；`0.02390 @ 36,321`；`0.01445 @ 54,482` | 未单独记录 |
+| H8-Rel | 48k | `0.30545 @ 18,160`；`0.03319 @ 36,321` | 约 14 h 50 min |
+| C-Rel | 66k | `0.27546 @ 18,160`；OSS CSV 只到约 24k | 约 2 h 58 min |
+
+本地 checkpoints：
+
+```text
+# H8 absolute
+logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_30000.ckpt
+logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_54000.ckpt
+
+# H8 relative
+logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_relative_joint_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_42000.ckpt
+
+# Current Only relative
+logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_current_only_relative_joint_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_42000.ckpt
+logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_current_only_relative_joint_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_66000.ckpt
+```
+
+OSS 保存 H8-Abs 到 54k、H8-Rel 到 48k 的 6k 间隔 checkpoints。C-Rel 的 OSS checkpoint
+同步只到 18k；42k/66k 在退租前直接 SCP 到本机。Checkpoint 元数据已验证：H8-Rel 42k、
+C-Rel 42k、C-Rel 66k 和 H8-Abs 54k 的 `global_step` 分别为 42k、42k、66k、54k。
+
+相关训练入口：
+
+- H8-Abs：[`memoryhpt_pingti_multi_apricot_history8_equal_epochs.supervisor.conf`](../deploy/vast/memoryhpt_pingti_multi_apricot_history8_equal_epochs.supervisor.conf)
+- H8-Rel：[`train_zarr_pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_equal_swing_epochs.yaml`](../egomimic/hydra_configs/train_zarr_pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_equal_swing_epochs.yaml)
+- C-Rel：[`train_zarr_pingti_right_arm_joint_load_dual_camera_current_only_relative_joint_equal_swing_epochs.yaml`](../egomimic/hydra_configs/train_zarr_pingti_right_arm_joint_load_dual_camera_current_only_relative_joint_equal_swing_epochs.yaml)
+
+## Appendix D. Experiment 2 数据来源与 rollout 参数
+
+### D.1 12 个 LeRobot 数据源
+
+```text
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0628
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0629
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0630
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0701
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0702
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0703
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0704
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0705
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0705-2
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0706
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0708
+/path/to/.cache/huggingface/lerobot/zhenxuan/pingti-single-arm-pick-apricot-0711-3
+```
+
+Vast 转换入口：
+
+- [`download_pingti_multi_apricot_dataset.sh`](../deploy/vast/download_pingti_multi_apricot_dataset.sh)
+- [`prepare_pingti_multi_apricot_dataset.sh`](../deploy/vast/prepare_pingti_multi_apricot_dataset.sh)
+
+```text
+# Raw LeRobot archives
+oss://egovideozxwang/lerobot-datasets/zhenxuan/pingti-single-arm-pick-apricot-multi-0628-0711/raw-v1
+
+# Vast EgoVerse Zarr symlink union
+/workspace/datasets/pingti-multi-apricot/egoverse-zarr
+```
+
+### D.2 Matched 42k rollout 参数
+
+真实日志记录的公共配置：
+
+```text
+robot: PingTi follower
+frequency: 30 Hz
+query-frequency: 25
+resampled-action-len: 30
+executed steps per query: 25
+rollout-blend-steps: 5
+action-start-index: 0
+max-steps: 2700 (90 s)
+image: 640x480 MJPG @ 30 fps
+Top camera: /dev/video2, rotate 180 degrees
+Wrist camera: /dev/video0, no rotation
+History8 action history: disabled
+```
+
+Camera device index 是当时主机的枚举结果，复现实验时必须重新确认。H8 使用
+`pingti_hpt_joint_receding_rollout_async_resnet.py`；Current Only 使用同步 rollout 脚本。
+Async queue size 8 是 worker queue 容量，不代表 History 长度；History horizon 从 checkpoint
+配置读取。

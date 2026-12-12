@@ -397,8 +397,8 @@ Rollout 应继续省略 `--action-horizon`，从 checkpoint 读取新值。`--re
 当前已验证的 Base 15k checkpoint：
 
 ```bash
-CKPT=/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_scratch15k_2026-07-26_15-54-32/checkpoints/step_15000.ckpt
-CALIB=/home/zxwang/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json
+CKPT=./logs/pingti_hpt/hpt_fm_so100_pick_apricot_swing_dual_camera_base_scratch15k_2026-07-26_15-54-32/checkpoints/step_15000.ckpt
+CALIB=/path/to/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json
 
 python egomimic/robot/so100_hpt_receding_rollout.py \
   --checkpoint "$CKPT" \
@@ -565,7 +565,7 @@ query barrier，但继续使用 PingTi follower、Present_Load、joint safety、
 刚训练的 History8 camera-only checkpoint 使用如下模板：
 
 ```bash
-CKPT=/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_54000.ckpt
+CKPT=./logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_54000.ckpt
 
 python egomimic/robot/pingti_hpt_joint_receding_rollout_async_resnet.py \
   --checkpoint "$CKPT" \

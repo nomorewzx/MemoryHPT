@@ -49,9 +49,9 @@ from egomimic.utils.aws.aws_sql import (
 RAW_REMOTE_PREFIX = os.environ.get("RAW_REMOTE_PREFIX", "s3://rldb/raw_v2/aria").rstrip(
     "/"
 )
-PROCESSED_ROOT = Path("/home/ubuntu/processed")
+PROCESSED_ROOT = Path("./data/processed")
 PROCESSED_LOCAL_ROOT = Path(
-    os.environ.get("PROCESSED_LOCAL_ROOT", "/home/ubuntu/processed")
+    os.environ.get("PROCESSED_LOCAL_ROOT", "./data/processed")
 ).resolve()
 PROCESSED_REMOTE_PREFIX = os.environ.get(
     "PROCESSED_REMOTE_PREFIX", "s3://rldb/processed_v2/aria"
@@ -673,7 +673,7 @@ def main():
 
     if args.debug:
         runtime_env = {
-            "working_dir": "/home/ubuntu/EgoVerse",
+            "working_dir": str(Path(__file__).resolve().parents[3]),
             "excludes": [
                 "**/.git/**",
                 "external/openpi/third_party/aloha/**",

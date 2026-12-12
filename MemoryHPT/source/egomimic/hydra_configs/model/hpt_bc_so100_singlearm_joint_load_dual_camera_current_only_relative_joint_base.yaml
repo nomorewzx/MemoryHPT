@@ -1,7 +1,0 @@
-defaults:
-  - hpt_bc_so100_singlearm_joint_load_dual_camera_base
-  - _self_
-
-robomimic_model:
-  ac_keys:
-    so100_singlearm: "actions_joint_query_delta"

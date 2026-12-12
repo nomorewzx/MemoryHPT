@@ -10,6 +10,7 @@ renamed atomically, so the command is safe to resume after interruption.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -56,10 +57,40 @@ def parse_args() -> argparse.Namespace:
         default="float16",
     )
     parser.add_argument(
+        "--feature-compressor",
+        choices=("zstd", "blosc-zstd-bitshuffle"),
+        default="zstd",
+        help="Lossless codec for cached feature chunks.",
+    )
+    parser.add_argument(
+        "--compression-level",
+        type=int,
+        default=0,
+        help="Zstd/Blosc compression level. Zero uses the codec default-fast path.",
+    )
+    parser.add_argument(
         "--weights",
         choices=("DEFAULT", "NONE"),
         default="DEFAULT",
         help="Use NONE only for pipeline tests; training caches should use DEFAULT.",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Optional HPT checkpoint whose camera-specific ResNet18 backbone "
+            "weights are used instead of torchvision initialization."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-camera-prefixes",
+        nargs="+",
+        default=None,
+        help=(
+            "State-dict prefixes aligned with --camera-keys. Defaults to "
+            "nets.policy.encoders.<front_img_N>.net. for the standard two cameras."
+        ),
     )
     parser.add_argument(
         "--compute-dtype",
@@ -75,6 +106,16 @@ def parse_args() -> argparse.Namespace:
         help="Testing only: truncate every output episode to this many frames.",
     )
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--delete-source-under",
+        type=Path,
+        default=None,
+        help=(
+            "After an output episode is atomically written and validated, delete "
+            "its resolved backing episode only when it is below this directory. "
+            "Use only for recoverable source copies on space-constrained workers."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -91,6 +132,25 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--decode-workers must be positive")
     if args.chunk_frames < 1:
         raise ValueError("--chunk-frames must be positive")
+    if not 0 <= args.compression_level <= 9:
+        raise ValueError("--compression-level must be in [0, 9]")
+    if args.checkpoint is not None and not args.checkpoint.expanduser().is_file():
+        raise FileNotFoundError(f"Checkpoint does not exist: {args.checkpoint}")
+    if args.checkpoint_camera_prefixes is not None:
+        if args.checkpoint is None:
+            raise ValueError(
+                "--checkpoint-camera-prefixes requires --checkpoint"
+            )
+        if len(args.checkpoint_camera_prefixes) != len(args.camera_keys):
+            raise ValueError(
+                "--checkpoint-camera-prefixes must have one entry per camera key"
+            )
+    if args.delete_source_under is not None:
+        delete_root = args.delete_source_under.expanduser().resolve()
+        if not delete_root.is_dir():
+            raise FileNotFoundError(
+                f"--delete-source-under is not a directory: {delete_root}"
+            )
     if args.limit_episodes is not None and args.limit_episodes < 1:
         raise ValueError("--limit-episodes must be positive")
     if args.limit_frames is not None and args.limit_frames < 1:
@@ -172,8 +232,12 @@ def _cache_identity(
     weights: str,
     storage_dtype: str,
     compute_dtype: str,
+    checkpoint_sha256: str | None = None,
+    checkpoint_camera_prefixes: list[str] | None = None,
+    feature_compressor: str = "zstd",
+    compression_level: int = 0,
 ) -> dict[str, Any]:
-    return {
+    identity = {
         "format_version": FORMAT_VERSION,
         "backbone": "resnet18",
         "weights": weights,
@@ -185,7 +249,96 @@ def _cache_identity(
             "std": [0.229, 0.224, 0.225],
         },
         "online_image_augmentation": False,
+        "feature_compressor": feature_compressor,
+        "compression_level": int(compression_level),
     }
+    if checkpoint_sha256 is not None:
+        identity["backbone_checkpoint_sha256"] = checkpoint_sha256
+        identity["backbone_checkpoint_camera_prefixes"] = list(
+            checkpoint_camera_prefixes or []
+        )
+    return identity
+
+
+def _feature_compressors(name: str, level: int):
+    if name == "zstd":
+        return [zarr.codecs.ZstdCodec(level=level)]
+    if name == "blosc-zstd-bitshuffle":
+        return [
+            zarr.codecs.BloscCodec(
+                typesize=2,
+                cname="zstd",
+                clevel=level or 5,
+                shuffle="bitshuffle",
+            )
+        ]
+    raise ValueError(f"Unsupported feature compressor: {name}")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as checkpoint_file:
+        for block in iter(lambda: checkpoint_file.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _default_checkpoint_camera_prefixes(camera_keys: list[str]) -> list[str]:
+    prefixes = []
+    for camera_key in camera_keys:
+        camera_name = camera_key.removeprefix("images.")
+        if camera_name.startswith("front_"):
+            camera_name = camera_name.replace("front_", "front_img_", 1)
+        prefixes.append(f"nets.policy.encoders.{camera_name}.net.")
+    return prefixes
+
+
+def _build_encoders(
+    *,
+    camera_keys: list[str],
+    weights: str | None,
+    checkpoint: Path | None,
+    checkpoint_camera_prefixes: list[str] | None,
+    device: torch.device,
+) -> tuple[dict[str, CachedResNet18Encoder], list[str] | None, str | None]:
+    prefixes = checkpoint_camera_prefixes
+    checkpoint_sha256 = None
+    checkpoint_state = None
+    if checkpoint is not None:
+        checkpoint = checkpoint.expanduser().resolve()
+        prefixes = prefixes or _default_checkpoint_camera_prefixes(camera_keys)
+        checkpoint_payload = torch.load(
+            checkpoint,
+            map_location="cpu",
+            weights_only=False,
+        )
+        checkpoint_state = checkpoint_payload.get("state_dict", checkpoint_payload)
+        if not isinstance(checkpoint_state, dict):
+            raise TypeError(f"Checkpoint has no state dict: {checkpoint}")
+        checkpoint_sha256 = _sha256(checkpoint)
+
+    encoders: dict[str, CachedResNet18Encoder] = {}
+    for index, camera_key in enumerate(camera_keys):
+        encoder = CachedResNet18Encoder(weights=weights)
+        if checkpoint_state is not None:
+            prefix = prefixes[index]
+            backbone_state = {
+                key[len(prefix) :]: value
+                for key, value in checkpoint_state.items()
+                if key.startswith(prefix)
+            }
+            if not backbone_state:
+                raise KeyError(
+                    f"No ResNet backbone tensors found with prefix {prefix!r}"
+                )
+            encoder.net.load_state_dict(backbone_state, strict=True)
+            print(
+                f"loaded checkpoint backbone camera={camera_key} "
+                f"prefix={prefix} tensors={len(backbone_state)}"
+            )
+        encoders[camera_key] = encoder.to(device).eval()
+
+    return encoders, prefixes, checkpoint_sha256
 
 
 def _existing_episode_matches(
@@ -203,6 +356,54 @@ def _existing_episode_matches(
         )
     except Exception:
         return False
+
+
+def _existing_episode_identity_matches(
+    episode_path: Path,
+    expected_identity: dict[str, Any],
+) -> bool:
+    try:
+        group = zarr.open_group(str(episode_path), mode="r")
+        return dict(group.attrs).get("precomputed_visual_features") == expected_identity
+    except Exception:
+        return False
+
+
+def _resolved_backing_episode(
+    source_path: Path,
+    camera_keys: list[str],
+    allowed_root: Path,
+) -> Path:
+    allowed_root = allowed_root.expanduser().resolve()
+    backing_episodes = {
+        (source_path / camera_key).resolve(strict=True).parent
+        for camera_key in camera_keys
+    }
+    if len(backing_episodes) != 1:
+        raise ValueError(
+            f"Camera arrays do not share one backing episode: {backing_episodes}"
+        )
+    backing_episode = backing_episodes.pop()
+    if backing_episode.name != source_path.name:
+        raise ValueError(
+            f"Backing/source episode names differ: {backing_episode} vs {source_path}"
+        )
+    if not backing_episode.is_relative_to(allowed_root):
+        raise ValueError(
+            f"Refusing to delete {backing_episode}; it is outside {allowed_root}"
+        )
+    if backing_episode == allowed_root:
+        raise ValueError(f"Refusing to delete the allowed root itself: {allowed_root}")
+    return backing_episode
+
+
+def _delete_backing_episode(backing_episode: Path) -> None:
+    if not backing_episode.is_dir():
+        raise FileNotFoundError(
+            f"Backing episode disappeared before cleanup: {backing_episode}"
+        )
+    shutil.rmtree(backing_episode)
+    print(f"deleted recoverable source backing episode={backing_episode}")
 
 
 def _validate_source_schemas(
@@ -239,7 +440,7 @@ def _write_episode(
     source_path: Path,
     output_path: Path,
     *,
-    encoder: CachedResNet18Encoder,
+    encoders: dict[str, CachedResNet18Encoder],
     device: torch.device,
     camera_keys: list[str],
     batch_size: int,
@@ -248,6 +449,8 @@ def _write_episode(
     storage_dtype: str,
     compute_dtype: str,
     cache_identity: dict[str, Any],
+    feature_compressor: str,
+    compression_level: int,
     limit_frames: int | None,
 ) -> dict[str, Any]:
     source = zarr.open_group(str(source_path), mode="r")
@@ -276,6 +479,7 @@ def _write_episode(
 
         feature_shapes: dict[str, list[int]] = {}
         for camera_key in camera_keys:
+            encoder = encoders[camera_key]
             destination_array = None
             for start in range(0, output_frames, batch_size):
                 end = min(start + batch_size, output_frames)
@@ -312,6 +516,10 @@ def _write_episode(
                         shape=shape,
                         chunks=chunks,
                         dtype=features_numpy.dtype,
+                        compressors=_feature_compressors(
+                            feature_compressor,
+                            compression_level,
+                        ),
                     )
                     feature_shapes[camera_key] = list(shape[1:])
                 destination_array[start:end] = features_numpy
@@ -362,23 +570,77 @@ def main() -> None:
         episodes = episodes[: args.limit_episodes]
     if not episodes:
         raise ValueError(f"No .zarr episodes found under {input_root}")
-    source_image_shapes = _validate_source_schemas(episodes, args.camera_keys)
-    print(f"source_image_shapes={source_image_shapes}")
 
     device = torch.device(args.device)
     weights = None if args.weights == "NONE" else "DEFAULT"
-    encoder = CachedResNet18Encoder(weights=weights).to(device).eval()
+    encoders, checkpoint_camera_prefixes, checkpoint_sha256 = _build_encoders(
+        camera_keys=args.camera_keys,
+        weights=weights,
+        checkpoint=args.checkpoint,
+        checkpoint_camera_prefixes=args.checkpoint_camera_prefixes,
+        device=device,
+    )
     cache_identity = _cache_identity(
         camera_keys=args.camera_keys,
         weights=args.weights,
         storage_dtype=args.storage_dtype,
         compute_dtype=args.compute_dtype,
+        checkpoint_sha256=checkpoint_sha256,
+        checkpoint_camera_prefixes=checkpoint_camera_prefixes,
+        feature_compressor=args.feature_compressor,
+        compression_level=args.compression_level,
     )
+    active_source_episodes = [
+        source_path
+        for source_path in episodes
+        if not _existing_episode_identity_matches(
+            output_root / source_path.name,
+            cache_identity,
+        )
+    ]
+    source_image_shapes = _validate_source_schemas(
+        active_source_episodes,
+        args.camera_keys,
+    )
+    print(f"source_image_shapes={source_image_shapes}")
 
     results = []
     started = time.perf_counter()
+    delete_source_under = (
+        None
+        if args.delete_source_under is None
+        else args.delete_source_under.expanduser().resolve()
+    )
     for index, source_path in enumerate(episodes, start=1):
         output_path = output_root / source_path.name
+        # A completed output is sufficient evidence on a resumed rolling-delete
+        # run even when the source overlay now contains intentionally broken links.
+        if (
+            delete_source_under is not None
+            and output_path.exists()
+            and not args.overwrite
+            and _existing_episode_identity_matches(output_path, cache_identity)
+        ):
+            try:
+                archived_backing = _resolved_backing_episode(
+                    source_path,
+                    args.camera_keys,
+                    delete_source_under,
+                )
+            except FileNotFoundError:
+                archived_backing = None
+            if archived_backing is not None:
+                _delete_backing_episode(archived_backing)
+            print(f"[{index}/{len(episodes)}] skip archived {output_path.name}")
+            continue
+
+        backing_episode = None
+        if delete_source_under is not None:
+            backing_episode = _resolved_backing_episode(
+                source_path,
+                args.camera_keys,
+                delete_source_under,
+            )
         source_group = zarr.open_group(str(source_path), mode="r")
         source_frames = int(dict(source_group.attrs)["total_frames"])
         del source_group
@@ -407,7 +669,7 @@ def main() -> None:
         result = _write_episode(
             source_path,
             output_path,
-            encoder=encoder,
+            encoders=encoders,
             device=device,
             camera_keys=args.camera_keys,
             batch_size=args.batch_size,
@@ -416,10 +678,22 @@ def main() -> None:
             storage_dtype=args.storage_dtype,
             compute_dtype=args.compute_dtype,
             cache_identity=cache_identity,
+            feature_compressor=args.feature_compressor,
+            compression_level=args.compression_level,
             limit_frames=args.limit_frames,
         )
         result["seconds"] = time.perf_counter() - episode_started
         results.append(result)
+        if not _existing_episode_matches(
+            output_path,
+            cache_identity,
+            expected_frames,
+        ):
+            raise RuntimeError(
+                f"Output failed post-write validation; source retained: {output_path}"
+            )
+        if backing_episode is not None:
+            _delete_backing_episode(backing_episode)
         print(
             f"[{index}/{len(episodes)}] wrote {output_path.name} "
             f"frames={result['frames']} seconds={result['seconds']:.1f}"

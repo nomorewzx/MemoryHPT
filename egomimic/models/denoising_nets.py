@@ -38,7 +38,9 @@ def posemb_sincos(
     period = min_period * (max_period / min_period) ** fraction
 
     # (B, embedding_dim // 2)
-    sinusoid_input = torch.einsum("i,j->ij", pos, (1.0 / period) * 2 * torch.pi)
+    # Broadcasting is equivalent to the outer-product einsum, while exporting
+    # to a plain Mul that older RKNN Toolkit2 releases handle reliably.
+    sinusoid_input = pos.unsqueeze(-1) * ((1.0 / period) * 2 * torch.pi)
 
     return torch.cat([torch.sin(sinusoid_input), torch.cos(sinusoid_input)], dim=-1)
 

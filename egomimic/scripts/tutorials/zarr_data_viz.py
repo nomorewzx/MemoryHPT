@@ -15,7 +15,7 @@ from egomimic.utils.aws.aws_data_utils import load_env
 # Ensure mediapy can find an ffmpeg executable in this environment
 mpy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
 
-TEMP_DIR = "/storage/home/hcoda1/4/paphiwetsa3/r-dxu345-0/datasets/temp_data"  # replace with your own temp directory for caching S3 data
+TEMP_DIR = "./tmp/zarr-cache"  # replace with your own temp directory for caching S3 data
 load_env()
 
 key_map = Aria.get_keymap(keymap_mode="cartesian")

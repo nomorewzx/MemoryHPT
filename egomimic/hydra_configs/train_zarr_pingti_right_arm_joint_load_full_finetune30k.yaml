@@ -13,7 +13,7 @@ defaults:
 name: pingti_hpt
 description: hpt_fm_pingti_right_arm_joint_load_0628_0629_full_finetune30k
 ckpt_path: null
-init_from_checkpoint: /home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_pingti_right_arm_joint_load_0628_0629_steps60k_2026-06-29_23-31-51/checkpoints/step_60000.ckpt
+init_from_checkpoint: ${oc.env:PINGTI_HPT_INIT_CKPT}
 init_from_checkpoint_strict: true
 mode: train
 

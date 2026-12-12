@@ -13,7 +13,7 @@ defaults:
 name: so100_apricot_cotrain
 description: right_arm_human_indomain_part12345_xyz_only_init_part1234_30k_fm_paper_steps150k
 ckpt_path: null
-init_from_checkpoint: ${oc.env:SO100_APRICOT_PART1234_XYZ_30K_CKPT,/home/zxwang/repos/fork_egoverse/EgoVerse/logs/so100_apricot_cotrain/right_arm_human_indomain_part1234_xyz_only_fm_paper_steps150k_2026-05-25_22-31-08/checkpoints/step_30000.ckpt}
+init_from_checkpoint: ${oc.env:SO100_APRICOT_PART1234_XYZ_30K_CKPT}
 init_from_checkpoint_strict: true
 mode: train
 

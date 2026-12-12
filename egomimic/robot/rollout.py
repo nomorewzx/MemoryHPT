@@ -3,6 +3,7 @@ import sys
 import time
 import warnings
 from abc import ABC, abstractmethod
+from pathlib import Path
 
 warnings.filterwarnings("ignore", message="Can't initialize NVML")
 
@@ -163,7 +164,7 @@ EMBODIMENT_MAP = {
     "right": 6,
 }
 
-TEMP_DIR = "/home/robot/temp_dir"
+TEMP_DIR = os.environ.get("EGOVERSE_TEMP_DIR", "./tmp/rollout")
 
 
 def _build_robot_interface(arms_list, offline_debug=False, offline_episode_path=None):
@@ -179,7 +180,7 @@ def _build_robot_interface(arms_list, offline_debug=False, offline_episode_path=
 
 def _get_model_xml_path():
     candidates = [
-        "/home/robot/robot_ws/egomimic/resources/model_x5.xml",
+        str(Path(__file__).resolve().parents[1] / "resources" / "model_x5.xml"),
         os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..", "resources", "model_x5.xml")
         ),
@@ -283,7 +284,7 @@ class PolicyRollout(Rollout):
                     default_prompt=self.annotation,
                 )
 
-    LOCAL_WEIGHT_PATH = "/home/robot/robot_ws/egomimic/algo/pi_checkpoints/pi05_base_pytorch"
+    LOCAL_WEIGHT_PATH = os.environ.get("PI05_CHECKPOINT_DIR", "./weights/pi05_base_pytorch")
 
     @classmethod
     def _patch_checkpoint_paths(cls, ckpt_path):

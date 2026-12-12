@@ -31,6 +31,8 @@ class CachedResNet18Encoder(PolicyStem):
         weights: str | None = "DEFAULT",
         resnet_model: str = "resnet18",
         input_dim: int = CACHE_CHANNELS,
+        backbone_checkpoint_path: str | None = None,
+        backbone_state_prefix: str | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -46,20 +48,71 @@ class CachedResNet18Encoder(PolicyStem):
 
         pretrained_model = torchvision.models.resnet18(weights=weights)
         self.net = nn.Sequential(*list(pretrained_model.children())[:-2])
+        if backbone_checkpoint_path is not None:
+            self._load_backbone_checkpoint(
+                backbone_checkpoint_path,
+                state_prefix=backbone_state_prefix,
+            )
         self.proj = nn.Linear(self.CACHE_CHANNELS, int(output_dim))
         self.out_dim = int(output_dim)
 
         self.register_buffer(
             "image_mean",
             torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1),
-            persistent=True,
+            # This is a fixed preprocessing constant, not learned state. Keeping
+            # it out of state_dict makes raw-ResNet checkpoints strict-loadable.
+            persistent=False,
         )
         self.register_buffer(
             "image_std",
             torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1),
-            persistent=True,
+            persistent=False,
         )
         self._freeze_backbone()
+
+    def _load_backbone_checkpoint(
+        self,
+        checkpoint_path: str,
+        *,
+        state_prefix: str | None,
+    ) -> None:
+        """Load only this camera's ResNet backbone from a policy checkpoint.
+
+        The projection, temporal memory, HPT trunk, and action head are left at
+        their fresh initialization.  This is important for scratch policy
+        training from a feature cache produced by a task-adapted backbone: the
+        raw-image rollout path must use the exact same feature space as the
+        offline cache.
+        """
+        if not state_prefix:
+            raise ValueError(
+                "backbone_state_prefix is required when "
+                "backbone_checkpoint_path is set"
+            )
+
+        checkpoint = torch.load(
+            checkpoint_path,
+            map_location="cpu",
+            weights_only=False,
+        )
+        state_dict = checkpoint.get("state_dict", checkpoint)
+        if not isinstance(state_dict, dict):
+            raise TypeError(
+                f"Checkpoint {checkpoint_path!r} does not contain a state dict"
+            )
+
+        prefix = state_prefix if state_prefix.endswith(".") else f"{state_prefix}."
+        backbone_state = {
+            key[len(prefix) :]: value
+            for key, value in state_dict.items()
+            if key.startswith(prefix)
+        }
+        if not backbone_state:
+            raise KeyError(
+                f"No backbone tensors with prefix {prefix!r} in "
+                f"{checkpoint_path!r}"
+            )
+        self.net.load_state_dict(backbone_state, strict=True)
 
     def _freeze_backbone(self) -> None:
         for parameter in self.net.parameters():
@@ -88,7 +141,8 @@ class CachedResNet18Encoder(PolicyStem):
                 f"Expected raw RGB images [B, 3, H, W], got {tuple(images.shape)}"
             )
         normalized = (images - self.image_mean) / self.image_std
-        feature_map = self.net(normalized)
+        with torch.no_grad():
+            feature_map = self.net(normalized)
         spatial_features = feature_map.flatten(2).transpose(1, 2)
         return spatial_features.unsqueeze(1)
 

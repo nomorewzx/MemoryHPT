@@ -114,22 +114,24 @@ class DenoisingPolicy(nn.Module):
         """
         Computes loss, function to override for stuff like adaptive loss weighting
         """
+        return self.loss_per_sample(pred, target).mean()
+
+    def loss_per_sample(self, pred, target):
+        """Return the denoising loss independently for each batch row."""
         loss = F.mse_loss(pred, target, reduction="none")
         weights = self._action_dim_loss_weights
-        if weights.numel() == 0:
-            return loss.mean()
-
-        if weights.numel() != loss.shape[-1]:
-            raise ValueError(
-                "action_dim_loss_weights length must match action dim: "
-                f"{weights.numel()} vs {loss.shape[-1]}"
-            )
-        view_shape = (1,) * (loss.ndim - 1) + (weights.numel(),)
-        weights = weights.to(device=loss.device, dtype=loss.dtype).view(view_shape)
-        loss = loss * weights
-        if self.normalize_action_dim_loss_weights:
-            loss = loss / weights.mean().clamp_min(1e-8)
-        return loss.mean()
+        if weights.numel() != 0:
+            if weights.numel() != loss.shape[-1]:
+                raise ValueError(
+                    "action_dim_loss_weights length must match action dim: "
+                    f"{weights.numel()} vs {loss.shape[-1]}"
+                )
+            view_shape = (1,) * (loss.ndim - 1) + (weights.numel(),)
+            weights = weights.to(device=loss.device, dtype=loss.dtype).view(view_shape)
+            loss = loss * weights
+            if self.normalize_action_dim_loss_weights:
+                loss = loss / weights.mean().clamp_min(1e-8)
+        return loss.reshape(loss.shape[0], -1).mean(dim=1)
 
     def preprocess_compute_loss(self, global_cond, data):
         if self.pooling == "mean":

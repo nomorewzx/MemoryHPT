@@ -30,7 +30,7 @@ DEFAULT_CKPT = (
     "logs/so100_hpt/hpt_base_steps100k_2026-04-30_19-42-21/"
     "checkpoints/step_80000.ckpt"
 )
-DEFAULT_ZARR_ROOT = "/home/zxwang/so100-ee-cam-egoverse-zarr"
+DEFAULT_ZARR_ROOT = "data/so100-ee-cam"
 
 
 def parse_args() -> argparse.Namespace:

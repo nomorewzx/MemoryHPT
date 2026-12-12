@@ -156,6 +156,9 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
             norm_dataset,
             dataset_name,
             sample_frac=OmegaConf.select(cfg, "norm_stats.sample_frac", default=1.0),
+            max_samples=OmegaConf.select(
+                cfg, "norm_stats.max_samples", default=None
+            ),
             num_workers=OmegaConf.select(cfg, "norm_stats.num_workers", default=4),
             precomputed_norm_path=OmegaConf.select(
                 cfg, "norm_stats.precomputed_norm_path", default=None
@@ -193,6 +196,7 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         enable_grad_norm=cfg.model.get("enable_grad_norm", True),
         trainable_parameter_patterns=cfg.model.get("trainable_parameter_patterns"),
         frozen_parameter_patterns=cfg.model.get("frozen_parameter_patterns"),
+        parameter_lr_multipliers=cfg.model.get("parameter_lr_multipliers"),
     )
 
     _log_dataset_frame_counts(train_datasets, valid_datasets)

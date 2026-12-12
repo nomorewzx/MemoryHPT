@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source /home/zxwang/miniconda3/bin/activate "${EGO_ENV:-lerobot_py312}"
+# Activate your project environment before running this script.
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 NAME=CHECKPOINT [NAME=CHECKPOINT ...]" >&2

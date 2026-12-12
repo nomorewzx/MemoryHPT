@@ -18,9 +18,24 @@ fi
 mkdir -p "$dataset_root/archives" "$tool_root"
 
 "$ossutil" cp \
-    "$source_prefix/archives/" \
-    "$dataset_root/archives/" \
-    --recursive --update --jobs 8 --parallel 4
+    "$source_prefix/archives/SHA256SUMS" \
+    "$dataset_root/archives/SHA256SUMS" \
+    --update
+
+while read -r expected filename; do
+    [[ -n "$expected" && -n "$filename" ]] || continue
+    local_path="$dataset_root/archives/$filename"
+    if [[ -f "$local_path" ]] && printf '%s  %s\n' "$expected" "$local_path" \
+        | sha256sum --check --status; then
+        echo "[download] reuse verified $filename"
+        continue
+    fi
+    "$ossutil" cp \
+        "$source_prefix/archives/$filename" \
+        "$local_path" \
+        --force --parallel 4
+    printf '%s  %s\n' "$expected" "$local_path" | sha256sum --check --status
+done <"$dataset_root/archives/SHA256SUMS"
 
 "$ossutil" cp \
     "$source_prefix/tools/export_lerobot_right_arm_joint_to_egoverse_zarr.py" \

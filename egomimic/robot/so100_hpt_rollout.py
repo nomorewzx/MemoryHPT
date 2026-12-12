@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation as R
 
 
 DEFAULT_CONVERSION_METADATA = Path(
-    "/Users/zxwang/.cache/huggingface/lerobot/zxwang/so100-put-apricot-fps-20-ee-cam/meta/ee_pose_conversion.json"
+    "calibration/ee_pose_conversion.json"
 )
 
 

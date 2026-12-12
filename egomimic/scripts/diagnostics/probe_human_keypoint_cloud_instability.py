@@ -451,7 +451,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--zarr", nargs="*", default=None)
     parser.add_argument("--raw", default=None)
-    parser.add_argument("--raw-root", default="/home/zxwang/repos/apricot_human_in_domain")
+    parser.add_argument("--raw-root", default="data/apricot-human")
     parser.add_argument("--episode-name", default=None)
     parser.add_argument("--side", default="right", choices=("left", "right"))
     parser.add_argument("--raw-frame-start", type=int, default=None)

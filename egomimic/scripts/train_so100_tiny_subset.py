@@ -201,7 +201,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Tiny SO100 HPT overfit smoke training.")
     parser.add_argument(
         "--zarr_root",
-        default="/Users/zxwang/repos/egoverse_so100_hpt_zarr_tiny",
+        default="data/so100-tiny",
     )
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--batch_size", type=int, default=2)

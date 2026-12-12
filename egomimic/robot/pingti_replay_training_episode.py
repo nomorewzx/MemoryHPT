@@ -38,7 +38,7 @@ from egomimic.robot.so100_hpt_receding_rollout import (
 )
 
 
-DEFAULT_ZARR_ROOT = "/home/zxwang/egoverse-zarr/bimanual-pick-apricot-0828-right-arm-joint"
+DEFAULT_ZARR_ROOT = "data/bimanual-pick-apricot-0828-right-arm-joint"
 DEFAULT_FREQUENCY = 30.0
 
 

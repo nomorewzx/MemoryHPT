@@ -46,3 +46,24 @@ annotations_test/**
 log_conversion/**
 debug_model_inputs/**
 temp_dir/**
+
+# Local environments, datasets, model artifacts and generated reports.
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+*.ckpt
+*.pt
+*.onnx
+*.rknn
+/data/
+/weights/
+/runs/
+/output/
+/tmp/

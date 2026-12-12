@@ -41,7 +41,7 @@ episode bundle 和带 ID 的 manifest 都是不可变对象。上传端先完成
 先做只读检查：
 
 ```bash
-cd /home/zxwang/repos/fork_egoverse/EgoVerse
+cd .
 
 python egomimic/scripts/data_upload/upload_zarr_episodes_oss.py \
   --dataset-root /path/to/egoverse-zarr/so100-swing \

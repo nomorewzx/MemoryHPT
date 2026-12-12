@@ -415,7 +415,7 @@ def main() -> None:
         "--human-zarr",
         type=Path,
         default=Path(
-            "/home/zxwang/repos/apricot_human_in_domain/"
+            "data/apricot-human/"
             "egoverse_zarr_apricot_in_domain_merged_part1_part2_part3_min90_ego_view_right_arm/"
             "recording_2026-05-04T04-26-03.706Z_recording_2026-05-04T04-26-03.706Z_single_arm_right_000000-000906_dense000_000000-000904.zarr"
         ),
@@ -423,12 +423,12 @@ def main() -> None:
     parser.add_argument(
         "--human-raw-root",
         type=Path,
-        default=Path("/home/zxwang/repos/apricot_human_in_domain"),
+        default=Path("data/apricot-human"),
     )
     parser.add_argument(
         "--so100-zarr",
         type=Path,
-        default=Path("/home/zxwang/so100-ee-cam-egoverse-zarr/so100_put_apricot_ep000000.zarr"),
+        default=Path("data/so100-ee-cam/so100_put_apricot_ep000000.zarr"),
     )
     parser.add_argument("--human-viz-idx", type=int, default=0)
     parser.add_argument("--so100-viz-idx", type=int, default=0)

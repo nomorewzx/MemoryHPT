@@ -1,119 +1,110 @@
-# EgoVerse: Egocentric Data for Robot Learning from Around the World
-![EgoVerse](./assets/egoverse.png)
-This repository contains the data processing, training and evaluation code for EgoVerse.
+# MemoryHPT
 
----
+**Visual history and optional target conditioning for robot imitation learning.**
 
-## Structure
-- [``egomimic/trainHydra.py``](./egomimic/trainHydra.py): Main training script, powered by Pytorch Lightning and Hydra (DDP supported)
-- [``egomimic/hydra_configs``](./egomimic/hydra_configs): Train configs for each algorithm
-- [``egomimic/algo``](./egomimic/algo): Algorithm code: ACT, EgoMimic (HPT based), Pi
-- [``egomimic/scripts/aloha_process``](./egomimic/scripts/aloha_process/): Process raw aloha hdf5 to zarr/lerobot
-- [``egomimic/scripts/aria_process``](./egomimic/scripts/aria_process/): Process aria vrs to zarr/lerobot
+MemoryHPT extends the HPT policy in EgoVerse/EgoMimic with causal visual memory and an optional target token. It predicts joint-action chunks from dual-camera observations, joint positions and joint loads, and executes them with receding-horizon control.
+
+The implementation keeps the `egomimic` Python package name so existing imports and checkpoints remain compatible. There is one source tree; no archive restoration or patch application is required.
+
+[中文训练与推理指南](MemoryHPT/README.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Inference](docs/inference.md) · [Documentation index](docs/README.md)
+
+## Features
+
+- **Causal visual history:** History8/History16 observations compressed into a fixed number of memory tokens.
+- **Optional target conditioning:** a current-frame wrist-camera target description with a learned NULL state when no target is available.
+- **Joint-action prediction:** flow-matching action chunks, including query-relative arm-joint targets and absolute gripper commands.
+- **Training and inference tools:** cached ResNet18 features, asynchronous visual encoding, offline evaluation, and PingTi/SO100 rollout entry points.
+- **Human intervention:** Gamepad takeover and SO101-assisted DAgger recording and replay.
 
 ## Installation
 
-### UV (Recommended)
+Run from the repository root. Python 3.11 is the reference environment; GPU training requires a compatible CUDA/PyTorch installation.
 
-if uv not installed
-```
-curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="/path/to/flash/storage" sh
-```
-
-```
-git clone git@github.com:GaTech-RL2/EgoVerse.git
-cd EgoVerse
-uv venv emimic --python 3.11
+```bash
+git clone https://github.com/nomorewzx/MemoryHPT.git
+cd MemoryHPT
+python3.11 -m venv emimic
 source emimic/bin/activate
-uv pip install -r requirements.txt
-uv pip install -e .
-uv run pre-commit install
+python -m pip install --upgrade pip
+python -m pip install -e .
 ```
 
-### Conda
-```
-git clone --recursive git@github.com:GaTech-RL2/EgoVerse.git
-cd EgoVerse
-conda env create -f environment.yaml
-conda activate emimic
-pip install -e .
-pre-commit install
-```
+Dependencies are defined in `pyproject.toml`. See [installation](docs/installation.md) for Conda, hardware drivers and optional target tracking. Local Zarr training does not require access to the original authors' cloud accounts. Datasets, calibration files and model weights must be provided separately.
 
-### AWS Configure
-Download the AWS cli
-```
- curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
- unzip awscliv2.zip
- ./aws/install -i ~/aws-cli -b ~/bin
+## Configure local paths
+
+```bash
+cp .env.example .env
+# Edit .env to point to your datasets, checkpoints and weights.
+set -a
+source .env
+set +a
 ```
 
-Set up your own AWS credentials to access the configured cloud storage. Never
-commit an AccessKey ID or secret to the repository.
+The program does not load `.env` automatically. Paths may be absolute or relative to the launch directory; run the examples from the repository root. `.env`, data, weights and generated artifacts are ignored by Git.
 
-```
-aws configure
-AccessKeyId: <YOUR_ACCESS_KEY_ID>
-SecretAccessKey: <YOUR_SECRET_ACCESS_KEY>
-Default region name: us-east-2
-Default output format:
-./egomimic/utils/aws/setup_secret.sh
-```
-`setup_secret.sh` will allow your current env to download data from cloudflare.
+## Train
 
+Use episode-level joint/load dual-camera Zarr data. See the [data contract](docs/data.md) before preparing a dataset.
 
-### Other Settings
-Set `git config --global submodule.recurse true` if you want `git pull` to automatically update the submodule as well.
-Set your wandb project in ``egomimic/hydra_configs/logger/wandb.yaml``
+```bash
+# Inspect the configuration without starting training.
+python -m egomimic.trainHydra --config-name memoryhpt_history8 --cfg job
 
-## MemoryHPT cloud training
-
-- [MemoryHPT source archive, training and inference guide (中文)](./MemoryHPT/README.md)
-- [Vast.ai + Aliyun OSS + Supervisor runbook](./docs/vast_training_operations.md)
-- [Episode-wise Zarr transfer through Aliyun OSS](./docs/oss_zarr_episode_transfer.md)
-
-## Submitit modification
-For the integrated hydra submitit plugin to work, make the following modification...
-
-`/path/to/your/venv/emimic/lib/python3.11/site-packages/hydra_plugins/hydra_submitit_launcher/submitit_launcher.py`
-
-Change line 144 to
-```
-        jobs = executor.map_array(self, *zip(*job_params))
-
-        return [asyncLauncher() for j in jobs]
-
-class asyncLauncher:
-    def __init__(self):
-        self.return_value = 0
+# Train the History8 base policy from scratch.
+python -m egomimic.trainHydra --config-name memoryhpt_history8
 ```
 
-I wanted to package this change nicely, but the hydra package is built very weirdly.
+| Configuration | Purpose | Required environment variables |
+| --- | --- | --- |
+| `memoryhpt_history8` | History8 Base, raw images, query-relative actions | `MEMORYHPT_DATA_ROOT` |
+| `memoryhpt_target` | Add optional target conditioning to a Base checkpoint | `MEMORYHPT_TARGET_DATA_ROOT`, `MEMORYHPT_INIT_CHECKPOINT`, `MEMORYHPT_NORM_STATS` |
+| `memoryhpt_cached` | Target-conditioned training from cached backbone features | `MEMORYHPT_FEATURE_DATA_ROOT`, `MEMORYHPT_INIT_CHECKPOINT`, `MEMORYHPT_NORM_STATS` |
 
-## Quick Start Guide
-### Data Visualization
-Visit https://partners.mecka.ai/egoverse to view our entire dataset in the web!
+`memoryhpt_history8` preserves the existing **train-only** experiment setup: it uses all episodes and does not run validation. The target and cached configurations use an episode validation split. Do not interpret training loss as held-out performance.
 
-To visualize data programatically see [``zarr_data_viz.ipynb``](./egomimic/scripts/tutorials/zarr_data_viz.ipynb)
+Outputs are written under `logs/memoryhpt/<description>/`, or the directory specified by `MEMORYHPT_RUNS_DIR`. Use a new `description` for separate runs. Examples for target overlays, feature caching, fine-tuning and resume are in the [training guide](MemoryHPT/README.md).
 
-To programatically view the SQL table of all episodes + metadata see [``sql_tutorial.ipynb``](./egomimic/scripts/tutorials//sql_tutorial.ipynb)
+## Inference
 
-### Data Downloading
-While our training pipeline automatically downloads data, you can manually download data via [``sync_s3.py``](./egomimic/scripts/data_download/sync_s3.py)
+Use a checkpoint, camera arrangement and robot calibration matching the training schema. The PingTi asynchronous entry point is:
 
-For example, to download all our flagship Aria fold clothes data...
-```
-python egomimic/scripts/data_download/sync_s3.py \
-     --local-dir <local directory> \
-     --filters aria-fold-clothes
+```bash
+python -m egomimic.robot.pingti_hpt_joint_receding_rollout_async_resnet --help
 ```
 
-### Training
-Basic training run (robot BC)...
-``` bash
-python egomimic/trainHydra.py --config-name=train_zarr_cartesian
-```
-For full instructions on training see [``training.md``](./training.md)
+The [inference guide](docs/inference.md) contains complete commands for History8 and optional target tracking. `--dry-run` still connects to hardware and reads observations; it does not send policy actions. Offline dataset evaluation is available separately.
 
-### Converting your own data
-See [``embodiment_tutorial.ipynb``](./egomimic/scripts/tutorials/embodiment_tutorial.ipynb) as reference to write a conversion script for your own data.
+## Repository layout
+
+```text
+MemoryHPT/README.md       Chinese training and inference guide
+examples/                Local configuration examples
+egomimic/               Canonical Python implementation
+  algo/                  HPT policy integration and losses
+  models/                TemporalMemory, target stem, visual encoders
+  hydra_configs/         Public entry configurations and experiment variants
+  rldb/                  Zarr datasets, history windows and action transforms
+  robot/                 Rollout, tracking and intervention
+  scripts/               Data preparation, evaluation, export and benchmarks
+  trainHydra.py          Training entry point
+tests/                  Public configuration and packaging checks
+docs/                   Setup, data contract, guides and experiment records
+deploy/                 Infrastructure-specific deployment templates
+external/               Upstream integrations with their own dependencies
+```
+
+Historical experiment reports are indexed separately from installation instructions. Deployment templates contain environment-specific assumptions and must be configured before use.
+
+## Development
+
+```bash
+python -m pip install -e '.[dev]'
+python -m pytest tests -q
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for focused model tests, documentation conventions and how to add configurations. GPU training and hardware rollout are not part of the lightweight configuration checks.
+
+## License and attribution
+
+This project builds on [EgoVerse](https://github.com/GaTech-RL2/EgoVerse), EgoMimic and HPT. The inherited source is distributed under the [MIT license](LICENSE), with its original copyright notice retained. Third-party components, datasets and model weights retain their own licenses. The [upstream guide](docs/upstream_egoverse.md) documents the broader EgoVerse workflows.

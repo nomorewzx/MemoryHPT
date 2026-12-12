@@ -1,9 +1,0 @@
-defaults:
-  - so100_singlearm_joint_load_dual_camera
-  - _self_
-
-schematic_dict:
-  so100_singlearm:
-    history_pad_mask:
-      key_type: metadata_keys
-      zarr_key: history_pad_mask

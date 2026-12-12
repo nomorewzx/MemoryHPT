@@ -54,6 +54,7 @@ class ModelWrapper(LightningModule):
         enable_grad_norm: bool = True,
         trainable_parameter_patterns: list[str] | None = None,
         frozen_parameter_patterns: list[str] | None = None,
+        parameter_lr_multipliers: dict[str, float] | None = None,
     ):
         """
         Args:
@@ -86,6 +87,15 @@ class ModelWrapper(LightningModule):
         )
         self.enable_grad_norm = enable_grad_norm
         self.grad_norm_history = deque(maxlen=self.grad_norm_mad_window)
+        self.parameter_lr_multipliers = {
+            str(pattern): float(multiplier)
+            for pattern, multiplier in (parameter_lr_multipliers or {}).items()
+        }
+        for pattern, multiplier in self.parameter_lr_multipliers.items():
+            if multiplier <= 0.0:
+                raise ValueError(
+                    f"Learning-rate multiplier for {pattern!r} must be positive"
+                )
 
         self.epoch_memory_stats = []  # Store memory stats per epoch
         self.evaluator = evaluator
@@ -156,11 +166,59 @@ class ModelWrapper(LightningModule):
             flush=True,
         )
 
-    def _optimizer_parameters(self):
-        params = [p for p in self.trainer.model.parameters() if p.requires_grad]
-        if not params:
+    def _optimizer_parameters(self, base_lr: float | None = None):
+        named = [
+            (name, parameter)
+            for name, parameter in self.named_parameters()
+            if parameter.requires_grad
+        ]
+        if not named:
             raise ValueError("No trainable parameters available for optimizer")
-        return params
+        if not self.parameter_lr_multipliers:
+            return [parameter for _, parameter in named]
+        if base_lr is None:
+            raise ValueError(
+                "parameter_lr_multipliers requires an optimizer base learning rate"
+            )
+
+        assigned: set[int] = set()
+        groups = []
+        for pattern, multiplier in self.parameter_lr_multipliers.items():
+            matches = [
+                (name, parameter)
+                for name, parameter in named
+                if self._pattern_matches(name, [pattern])
+            ]
+            if not matches:
+                raise ValueError(
+                    f"Learning-rate multiplier pattern matched no parameters: {pattern}"
+                )
+            overlap = [name for name, parameter in matches if id(parameter) in assigned]
+            if overlap:
+                raise ValueError(
+                    f"Learning-rate multiplier patterns overlap at {overlap[:5]}"
+                )
+            assigned.update(id(parameter) for _, parameter in matches)
+            groups.append(
+                {
+                    "params": [parameter for _, parameter in matches],
+                    "lr": float(base_lr) * multiplier,
+                    "name": pattern,
+                }
+            )
+        default = [
+            parameter for _, parameter in named if id(parameter) not in assigned
+        ]
+        if default:
+            groups.insert(
+                0,
+                {
+                    "params": default,
+                    "lr": float(base_lr),
+                    "name": "default",
+                },
+            )
+        return groups
 
     # batch is now a dict, handle on model side
     def training_step(self, batch, batch_idx):
@@ -329,9 +387,11 @@ class ModelWrapper(LightningModule):
         config_tree = getattr(self.hparams, "config_tree", None)
         if config_tree is not None:
             cfg = self._as_config(config_tree)
+            base_lr = float(cfg.model.optimizer.get("lr"))
             optimizer = hydra.utils.instantiate(
                 cfg.model.optimizer,
-                params=self._optimizer_parameters(),
+                params=self._optimizer_parameters(base_lr=base_lr),
+                _convert_="all",
             )
             if callable(optimizer):
                 optimizer = optimizer()

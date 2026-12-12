@@ -1,0 +1,32 @@
+# Public entry point. Historical experiment configs remain available unchanged
+# apart from removal of machine-specific path defaults.
+defaults:
+  - train_zarr_pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_equal_swing_epochs
+  - _self_
+
+description: memoryhpt_history8
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${oc.env:MEMORYHPT_RUNS_DIR,./logs}/memoryhpt/${description}
+
+data:
+  train_datasets:
+    so100_singlearm:
+      resolver:
+        folder_path: ${oc.env:MEMORYHPT_DATA_ROOT}
+  train_dataloader_params:
+    so100_singlearm:
+      batch_size: 4
+
+trainer:
+  max_steps: 60000
+  accumulate_grad_batches: 8
+
+model:
+  robomimic_model:
+    data_schematic: null  # Inferred from the dataset by trainHydra.
+  scheduler:
+    T_max: ${trainer.max_steps}

@@ -21,6 +21,7 @@ on:
 
 jobs:
   track:
+    if: vars.ENABLE_PR_WIKI_TRACKER == 'true'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read

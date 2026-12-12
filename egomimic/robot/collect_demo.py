@@ -530,7 +530,7 @@ def save_demo(demo_data: dict, demo_dir, episode_id: int, camera_res: dict[str, 
     data_dict["/action"] = cmd_joint_actions
 
     kinematics_solver = EvaMinkKinematicsSolver(
-        model_path="/home/robot/robot_ws/egomimic/resources/model_x5.xml"
+        model_path=str(Path(__file__).resolve().parents[1] / "resources" / "model_x5.xml")
     )
     robot_ee_pose = []
     for i in range(len(robot_joint_actions)):

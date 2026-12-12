@@ -21,6 +21,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
+    -o Dpkg::Options::=--force-confold \
     ca-certificates \
     curl \
     git \
@@ -50,6 +51,8 @@ python_bin="$venv_dir/bin/python"
 "$python_bin" -m pip install \
     av==15.1.0 \
     boto3 \
+    cmeel-tinyxml2==10.0.0 \
+    cmeel-urdfdom==4.0.1 \
     cloudpathlib \
     einops==0.8.2 \
     gpustat \
@@ -65,6 +68,7 @@ python_bin="$venv_dir/bin/python"
     overrides==7.7.0 \
     packaging \
     pandas==2.3.3 \
+    placo==0.9.16 \
     positional-encodings==6.0.4 \
     prettytable \
     pyarrow \

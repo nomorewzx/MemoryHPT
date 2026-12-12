@@ -7,7 +7,6 @@ import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 import torchvision
 from einops import rearrange, repeat
-from torch import einsum
 from torchvision import transforms
 
 try:
@@ -77,7 +76,10 @@ class CrossAttention(nn.Module):
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
         q, k, v = map(lambda t: rearrange(t, "b n (h d) -> (b h) n d", h=h), (q, k, v))
-        sim = einsum("b i d, b j d -> b i j", q, k) * self.scale
+        # Keep attention exportable as standard MatMul operators.  This is
+        # mathematically identical to the previous einsum and avoids an
+        # RKNN Toolkit2 2.0 optimizer bug in its Einsum conversion pass.
+        sim = torch.matmul(q, k.transpose(-2, -1)) * self.scale
 
         if mask is not None:
             # fill in the masks with negative values
@@ -91,7 +93,7 @@ class CrossAttention(nn.Module):
 
         # dropout
         attn = self.dropout(attn)
-        out = einsum("b i j, b j d -> b i d", attn, v)
+        out = torch.matmul(attn, v)
         out = rearrange(out, "(b h) n d -> b n (h d)", h=h)
         return self.to_out(out)
 
@@ -605,6 +607,7 @@ class ResNet(PolicyStem):
         resnet_model: str = "resnet18",
         num_of_copy: int = 1,
         freeze_backbone: bool = False,
+        channels_last: bool = False,
         **kwargs,
     ) -> None:
         """ResNet Encoder for Images"""
@@ -628,6 +631,14 @@ class ResNet(PolicyStem):
         self.proj = nn.Linear(512, output_dim)
         self.avgpool = nn.AvgPool2d(7, stride=1)
         self.freeze_backbone = bool(freeze_backbone)
+        self.channels_last = bool(channels_last)
+
+        if self.channels_last:
+            if isinstance(self.net, nn.ModuleList):
+                for net in self.net:
+                    net.to(memory_format=torch.channels_last)
+            else:
+                self.net.to(memory_format=torch.channels_last)
 
         # Freeze the backbone if specified
         if self.freeze_backbone:
@@ -680,8 +691,17 @@ class ResNet(PolicyStem):
             out = []
             for idx in range(N):
                 input = x[:, :, idx].reshape(B * T, C, H, W)
+                if self.channels_last:
+                    input = input.contiguous(memory_format=torch.channels_last)
                 net = self.net[idx]
-                view_feat = net(input)
+                if self.freeze_backbone:
+                    # The projection remains trainable, but the frozen
+                    # backbone should not build an autograd graph for every
+                    # image in an H8 sample.
+                    with torch.no_grad():
+                        view_feat = net(input)
+                else:
+                    view_feat = net(input)
                 view_feat = view_feat.reshape(
                     B,
                     T,
@@ -693,7 +713,13 @@ class ResNet(PolicyStem):
             feat = torch.stack(out, dim=2)
         else:
             x = x.reshape(-1, C, H, W)
-            feat = self.net(x)
+            if self.channels_last:
+                x = x.contiguous(memory_format=torch.channels_last)
+            if self.freeze_backbone:
+                with torch.no_grad():
+                    feat = self.net(x)
+            else:
+                feat = self.net(x)
             _, channels, feat_h, feat_w = feat.shape
             feat = feat.reshape(B, T, N, channels, feat_h, feat_w)
             feat = feat.flatten(-2).permute(0, 1, 2, 4, 3)

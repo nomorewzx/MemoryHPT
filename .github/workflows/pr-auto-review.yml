@@ -13,7 +13,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     # Skip draft PRs
-    if: github.event.pull_request.draft == false
+    if: vars.ENABLE_AUTOMATED_PR_REVIEW == 'true' && github.event.pull_request.draft == false
     permissions:
       pull-requests: write
       contents: read

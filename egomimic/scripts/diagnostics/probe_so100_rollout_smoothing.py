@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", action="append", required=True)
     parser.add_argument(
         "--dataset-root",
-        default="/home/zxwang/so100-ee-cam-egoverse-zarr",
+        default="data/so100-ee-cam",
     )
     parser.add_argument("--valid-ratio", type=float, default=0.1)
     parser.add_argument("--query-gap", type=int, default=30)

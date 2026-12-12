@@ -13,7 +13,7 @@ from egomimic.utils.egomimicUtils import (
 )
 
 # Load dataset
-root = "/home/robot/robot_ws/lerobot_data/lerobot_test"
+root = os.environ.get("EGOVERSE_LEROBOT_DATA_ROOT", "./data/lerobot")
 repo_id = "arx_test_3"
 
 episodes = [0, 1]

@@ -5,9 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "egomimic"
 version = "1.0"
-description = "Egomimic Scripts Package"
+description = "MemoryHPT: visual history and optional target conditioning for robot imitation learning"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = [
+    "numpy",
+    "scipy",
+    "tqdm",
+    "pillow",
     "torch==2.6.0",
     "torchvision==0.21.0",
     "projectaria-tools[all]==2.0.0",
@@ -66,6 +72,18 @@ dependencies = [
     "pygame>=2.5",
 ]
 
+[project.urls]
+Repository = "https://github.com/nomorewzx/MemoryHPT"
+Issues = "https://github.com/nomorewzx/MemoryHPT/issues"
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "build"]
+tracking = ["ultralytics"]
+
 [tool.setuptools.packages.find]
 where = ["."]
-exclude = ["MemoryHPT", "MemoryHPT.*"]
+include = ["egomimic", "egomimic.*"]
+exclude = ["egomimic.robot.eva.eva_ws*", "egomimic.robot.eva.stanford_repo*", "egomimic.robot.oculus_reader*"]
+
+[tool.setuptools.package-data]
+egomimic = ["hydra_configs/*.yaml", "hydra_configs/**/*.yaml", "robot/gamepad_configs/*.json", "resources/*.xml", "resources/*.urdf"]

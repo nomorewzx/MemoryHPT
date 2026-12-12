@@ -25,7 +25,7 @@ from egomimic.scripts.diagnostics.probe_so100_val_action_quality import (  # noq
 )
 
 EMBODIMENT_ID = get_embodiment_id(EMBODIMENT)
-DEFAULT_CALIBRATION = "/home/zxwang/so100_calib/selected_calibration_drop0007_5x7_29_21.json"
+DEFAULT_CALIBRATION = "calibration/selected_calibration_drop0007_5x7_29_21.json"
 
 
 def parse_args() -> argparse.Namespace:

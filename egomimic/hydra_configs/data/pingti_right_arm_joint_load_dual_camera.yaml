@@ -5,7 +5,7 @@ train_datasets:
     _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
     resolver:
       _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
-      folder_path: ${oc.env:PINGTI_HPT_JOINT_LOAD_ZARR_ROOT,/home/zxwang/egoverse-zarr/pingti-pick-apricot-0628-0629-joint-load}
+      folder_path: ${oc.env:PINGTI_HPT_JOINT_LOAD_ZARR_ROOT}
       key_map:
         _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_keymap
         mode: joint_load_dual_camera
@@ -25,7 +25,7 @@ valid_datasets:
     _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
     resolver:
       _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
-      folder_path: ${oc.env:PINGTI_HPT_JOINT_LOAD_ZARR_ROOT,/home/zxwang/egoverse-zarr/pingti-pick-apricot-0628-0629-joint-load}
+      folder_path: ${oc.env:PINGTI_HPT_JOINT_LOAD_ZARR_ROOT}
       key_map:
         _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_keymap
         mode: joint_load_dual_camera

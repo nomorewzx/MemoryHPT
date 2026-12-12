@@ -5,7 +5,7 @@ train_datasets:
     _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
     resolver:
       _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
-      folder_path: ${oc.env:SO100_HPT_ZARR_ROOT,/home/zxwang/so100-ee-cam-egoverse-zarr}
+      folder_path: ${oc.env:SO100_HPT_ZARR_ROOT}
       key_map:
         _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_keymap
         mode: camera_frame_ypr
@@ -25,7 +25,7 @@ valid_datasets:
     _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
     resolver:
       _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
-      folder_path: ${oc.env:SO100_HPT_ZARR_ROOT,/home/zxwang/so100-ee-cam-egoverse-zarr}
+      folder_path: ${oc.env:SO100_HPT_ZARR_ROOT}
       key_map:
         _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_keymap
         mode: camera_frame_ypr

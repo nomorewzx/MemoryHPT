@@ -74,7 +74,7 @@ The SO101 probe identified:
 ```text
 port: /dev/ttyACM0
 calibration:
-  /home/zxwang/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json
+  /path/to/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json
 joint representation: normalized ranges, not degrees
 ```
 
@@ -107,7 +107,7 @@ Activate the environment and run from the EgoVerse repository root:
 
 ```bash
 conda activate lerobot_py312
-cd /home/zxwang/repos/fork_egoverse/EgoVerse
+cd .
 ```
 
 First run a no-motor state-machine test. SO101 stays limp in this mode, so
@@ -115,7 +115,7 @@ automatic alignment commands are logged but not sent:
 
 ```bash
 python egomimic/robot/pingti_hpt_joint_receding_rollout_so101_dagger.py \
-  --checkpoint /home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_relative_joint_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_42000.ckpt \
+  --checkpoint ./logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_relative_joint_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_42000.ckpt \
   --action-representation joint_query_delta \
   --port /dev/ttyUSB0 \
   --robot-id bimanual_pingti_follower_right \
@@ -126,7 +126,7 @@ python egomimic/robot/pingti_hpt_joint_receding_rollout_so101_dagger.py \
   --resampled-action-len 30 \
   --no-use-history-actions \
   --so101-port /dev/ttyACM0 \
-  --so101-calibration-file /home/zxwang/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json \
+  --so101-calibration-file /path/to/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json \
   --so101-start-mode hold \
   --max-steps 600 \
   --no-record-dagger-zarr \
@@ -208,7 +208,7 @@ unchanged:
 
 ```bash
 conda activate lerobot_py312
-cd /home/zxwang/repos/fork_egoverse/EgoVerse
+cd .
 
 python egomimic/robot/extract_so101_dagger_training_zarr.py \
   --input-root logs/pingti_hpt/dagger_episodes \

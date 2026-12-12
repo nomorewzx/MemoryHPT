@@ -131,7 +131,7 @@ detector proposal
 最终导出快照：
 
 ```text
-/home/zxwang/repos/pick-target-annotator/workspace/
+/path/to/repos/pick-target-annotator/workspace/
   apricot_wrist_target_only_all_single_arm/exports/
   apricot-all-single-arm-target-only-current-2383/
 ```
@@ -502,7 +502,7 @@ Run 6 提前约10秒完成；Run 10 清空全部 Apricot，其中两次计为0.5
 --target-detector-image-size 640 \
 --target-detector-confidence 0.20 \
 --target-detector-interval 5 \
---target-sam2-checkpoint /home/zxwang/models/sam2/checkpoints/sam2.1_hiera_tiny.pt \
+--target-sam2-checkpoint /path/to/models/sam2/checkpoints/sam2.1_hiera_tiny.pt \
 --target-sam2-image-size 512 \
 --target-tracker-device cuda:0 \
 --target-sam-interval 6 \
@@ -553,7 +553,7 @@ Target Off 使用同一个 target-conditioned checkpoint，但不传 `--online-t
 |---|---|
 | 总体小规模实验方案 | `docs/target_conditioned_history8_base_experiment.md` |
 | 中等规模离线结果 | `docs/target_conditioned_history8_base_medium_results.md` |
-| 标注总结 | `/home/zxwang/repos/pick-target-annotator/docs/apricot_target_annotation_summary.md` |
+| 标注总结 | `/path/to/repos/pick-target-annotator/docs/apricot_target_annotation_summary.md` |
 | Optional target stem | `egomimic/models/target_condition.py` |
 | Online producer | `egomimic/robot/online_apricot_target_tracker.py` |
 | Target-conditioned rollout | `egomimic/robot/pingti_hpt_target_conditioned_receding_rollout.py` |

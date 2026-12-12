@@ -50,6 +50,13 @@ class FMPolicy(DenoisingPolicy):
 
     @override
     def predict(self, actions, global_cond) -> Tuple[torch.Tensor, torch.Tensor]:
+        state = self.sample_training_state(actions)
+        return self.predict_with_training_state(actions, global_cond, state)
+
+    def sample_training_state(
+        self, actions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sample the noise and time shared by an A/B ranking pair."""
         noise = torch.randn(actions.shape, device=actions.device)
         batch_shape = (actions.shape[0],)
         if self.time_dist == "beta":
@@ -59,8 +66,23 @@ class FMPolicy(DenoisingPolicy):
             time = (
                 torch.distributions.Uniform(0, 1).sample(batch_shape).to(actions.device)
             )
+        else:
+            raise ValueError(f"Unsupported flow-matching time distribution: {self.time_dist}")
         time = time * 0.999 + 0.001
+        return noise, time
 
+    def predict_with_training_state(
+        self,
+        actions: torch.Tensor,
+        global_cond: torch.Tensor,
+        state: tuple[torch.Tensor, torch.Tensor],
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        noise, time = state
+        if noise.shape != actions.shape or time.shape != (actions.shape[0],):
+            raise ValueError(
+                f"Invalid shared FM state: actions={tuple(actions.shape)} "
+                f"noise={tuple(noise.shape)} time={tuple(time.shape)}"
+            )
         time_expanded = time.unsqueeze(-1).unsqueeze(-1)
         x_t = time_expanded * noise + (1 - time_expanded) * actions
         u_t = noise - actions
@@ -70,3 +92,16 @@ class FMPolicy(DenoisingPolicy):
         target = u_t
         pred = v_t
         return pred, target
+
+    def compute_per_sample_loss(
+        self,
+        global_cond: torch.Tensor,
+        data: dict,
+        *,
+        training_state: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        """Compute row-wise FM loss, optionally reusing an exact noise/time draw."""
+        actions, global_cond = self.preprocess_compute_loss(global_cond, data)
+        state = training_state or self.sample_training_state(actions)
+        pred, target = self.predict_with_training_state(actions, global_cond, state)
+        return self.loss_per_sample(pred, target), state
