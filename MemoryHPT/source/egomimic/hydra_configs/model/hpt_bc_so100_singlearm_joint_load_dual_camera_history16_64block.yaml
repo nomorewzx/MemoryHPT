@@ -1,0 +1,35 @@
+defaults:
+  - hpt_bc_so100_singlearm_joint_load_dual_camera_64block
+  - _self_
+
+robomimic_model:
+  trunk:
+    observation_horizon: 16
+    temporal_memory:
+      enabled: true
+      history_horizon: 16
+      num_memory_tokens: 8
+      num_layers: 2
+      num_heads: 8
+      dim_head: 32
+      dropout: 0.1
+      mlp_ratio: 4
+      max_modalities: 8
+      memory_only_modalities:
+        - history_action_history_actions_joint
+
+  stem_specs:
+    so100_singlearm:
+      history_action_history_actions_joint:
+        _target_: egomimic.models.hpt_nets.MLPPolicyStem
+        input_dim: 6
+        output_dim: 256
+        widths: [256]
+        specs:
+          random_horizon_masking: false
+          cross_attn:
+            crossattn_latent: 16
+            crossattn_heads: 8
+            crossattn_dim_head: 64
+            crossattn_modality_dropout: 0.1
+            modality_embed_dim: 256

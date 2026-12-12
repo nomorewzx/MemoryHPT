@@ -1,0 +1,162 @@
+_target_: egomimic.pl_utils.pl_model.ModelWrapper
+robomimic_model:
+  _target_: egomimic.algo.hpt.HPT
+  data_schematic: _${data.dataset.data_schematic}
+  camera_transforms: {}
+
+  diffusion: true
+  6dof: false
+
+  ac_keys:
+    so100_singlearm: actions_joint_query_delta
+
+  trunk:
+    embed_dim: 64
+    num_blocks: 2
+    num_heads: 4
+    token_postprocessing: action_token
+    observation_horizon: 8
+    action_horizon: 64
+    no_trunk: false
+    use_domain_embedding: true
+    drop_path: 0.0
+    weight_init_style: pytorch
+    temporal_memory:
+      enabled: true
+      history_horizon: 8
+      history_stride: 1
+      num_memory_tokens: 16
+      num_layers: 2
+      num_heads: 4
+      dim_head: 16
+      dropout: 0.1
+      mlp_ratio: 4
+      max_modalities: 8
+      temporal_modalities:
+        - front_img_1
+        - front_img_2
+      memory_only_modalities: []
+
+  multitask: false
+  pretrained: false
+  pretrained_checkpoint: ""
+  reverse_kl_samples: 0
+
+  domains: [so100_singlearm]
+  shared_obs_keys: [front_img_1, front_img_2]
+
+  shared_stem_specs:
+    front_img_1:
+      _target_: egomimic.models.hpt_nets.MLPPolicyStem
+      input_dim: 64
+      output_dim: 64
+      widths: [64]
+      specs:
+        random_horizon_masking: false
+        cross_attn:
+          crossattn_latent: 4
+          crossattn_heads: 2
+          crossattn_dim_head: 32
+          crossattn_modality_dropout: 0.1
+          modality_embed_dim: 64
+    front_img_2:
+      _target_: egomimic.models.hpt_nets.MLPPolicyStem
+      input_dim: 64
+      output_dim: 64
+      widths: [64]
+      specs:
+        random_horizon_masking: false
+        cross_attn:
+          crossattn_latent: 4
+          crossattn_heads: 2
+          crossattn_dim_head: 32
+          crossattn_modality_dropout: 0.1
+          modality_embed_dim: 64
+
+  stem_specs:
+    so100_singlearm:
+      state_joint_pos:
+        _target_: egomimic.models.hpt_nets.MLPPolicyStem
+        input_dim: 6
+        output_dim: 64
+        widths: [64]
+        specs:
+          random_horizon_masking: false
+          cross_attn:
+            crossattn_latent: 4
+            crossattn_heads: 2
+            crossattn_dim_head: 32
+            crossattn_modality_dropout: 0.1
+            modality_embed_dim: 64
+      state_joint_load:
+        _target_: egomimic.models.hpt_nets.MLPPolicyStem
+        input_dim: 6
+        output_dim: 64
+        widths: [64]
+        specs:
+          random_horizon_masking: false
+          cross_attn:
+            crossattn_latent: 4
+            crossattn_heads: 2
+            crossattn_dim_head: 32
+            crossattn_modality_dropout: 0.1
+            modality_embed_dim: 64
+
+  head_specs:
+    so100_singlearm:
+      _target_: egomimic.models.fm_policy.FMPolicy
+      action_horizon: 100
+      num_inference_steps: 10
+      pooling: null
+      time_dist: beta
+      infer_ac_dims:
+        so100_singlearm: 6
+      model:
+        _target_: egomimic.models.denoising_nets.CrossTransformer
+        nblocks: 6
+        cond_dim: 64
+        hidden_dim: 128
+        act_dim: 6
+        act_seq: 100
+        n_heads: 4
+        dropout: 0.1
+        mlp_layers: 4
+        mlp_ratio: 4
+
+  encoder_specs:
+    front_img_1:
+      _target_: egomimic.models.hpt_nets.TinyConvImageEncoder
+      output_dim: 64
+    front_img_2:
+      _target_: egomimic.models.hpt_nets.TinyConvImageEncoder
+      output_dim: 64
+
+  train_image_augs:
+    _target_: torchvision.transforms.Compose
+    transforms:
+      - _target_: torchvision.transforms.ColorJitter
+        brightness: 0.1
+        contrast: 0.1
+        saturation: 0.1
+        hue: 0.05
+      - _target_: torchvision.transforms.Normalize
+        mean: [0.485, 0.456, 0.406]
+        std: [0.229, 0.224, 0.225]
+  eval_image_augs:
+    _target_: torchvision.transforms.Compose
+    transforms:
+      - _target_: torchvision.transforms.Normalize
+        mean: [0.485, 0.456, 0.406]
+        std: [0.229, 0.224, 0.225]
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 3e-4
+  weight_decay: 1e-4
+
+scheduler:
+  _target_: torch.optim.lr_scheduler.CosineAnnealingLR
+  _partial_: true
+  T_max: 138694
+  eta_min: 1e-5

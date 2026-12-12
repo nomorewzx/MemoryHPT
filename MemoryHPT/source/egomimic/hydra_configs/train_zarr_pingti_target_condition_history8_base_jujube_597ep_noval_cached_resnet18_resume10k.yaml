@@ -1,0 +1,87 @@
+defaults:
+  - model: hpt_bc_so100_singlearm_joint_load_dual_camera_history8_camera_only_relative_joint_target_condition_cached_resnet18_base
+  - visualization: so100_singlearm
+  - paths: default
+  - trainer: default
+  - logger: debug
+  - data: pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_target_condition_jujube_597ep_noval_cached_resnet18
+  - data_schematic: so100_singlearm_joint_load_dual_camera_history8_camera_only_relative_joint_target_condition
+  - override hydra/launcher: basic
+  - _self_
+
+name: pingti_hpt
+description: hpt_fm_pingti_jujube_target_condition_base_history8_597ep_noval_cached_resnet18_resume10k_mb32x1
+ckpt_path: ${oc.env:HPT_HISTORY8_CACHED_RESUME_CKPT}
+init_from_checkpoint: null
+mode: train
+
+hydra:
+  run:
+    dir: ./logs/${name}/${description}
+  sweep:
+    dir: ./logs/${name}/${description}
+
+seed: 42
+reject_outliers: false
+evaluator: null
+
+model:
+  optimizer:
+    lr: 2e-5
+  scheduler:
+    T_max: 45000
+  parameter_lr_multipliers:
+    state_target_condition: 5.0
+  robomimic_model:
+    counterfactual_ranking_weight: 0.0
+    stem_specs:
+      so100_singlearm:
+        state_target_condition:
+          condition_dropout: 0.10
+
+trainer:
+  default_root_dir: ${hydra:runtime.output_dir}
+  accelerator: gpu
+  devices: 1
+  precision: bf16
+  max_epochs: -1
+  min_epochs: 0
+  max_steps: 45000
+  min_steps: 0
+  limit_train_batches: 1.0
+  limit_val_batches: 0
+  num_sanity_val_steps: 0
+  check_val_every_n_epoch: 1
+  enable_checkpointing: false
+  deterministic: false
+  log_every_n_steps: 25
+  accumulate_grad_batches: 1
+
+data:
+  train_dataloader_params:
+    so100_singlearm:
+      batch_size: 32
+      num_workers: 6
+      prefetch_factor: 1
+      persistent_workers: true
+      pin_memory: true
+
+logger:
+  csv:
+    _target_: lightning.pytorch.loggers.CSVLogger
+    save_dir: ${paths.output_dir}
+    name: csv
+
+callbacks:
+  milestone_checkpoint:
+    _target_: egomimic.utils.milestone_checkpoint.MilestoneCheckpoint
+    dirpath: ${paths.output_dir}/checkpoints
+    milestones: [15000, 20000, 30000, 42000, 45000]
+    save_last: true
+
+norm_stats:
+  sample_frac: 1.0
+  num_workers: 0
+  save_cache_dir: ${hydra:runtime.output_dir}
+  precomputed_norm_path: ${oc.env:HPT_TARGET_NORM_STATS}
+  max_samples: 20000

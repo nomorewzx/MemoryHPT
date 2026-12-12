@@ -1,0 +1,11 @@
+defaults:
+  - train_zarr_pingti_target_condition_history8_base_full_control
+  - _self_
+
+description: hpt_fm_pingti_target_condition_base_history8_332ep_hardbc_rank010_d10_stem5x_42k
+
+model:
+  robomimic_model:
+    counterfactual_ranking_weight: 0.10
+    counterfactual_ranking_margin_ema_fraction: 0.10
+    counterfactual_ranking_ema_decay: 0.99

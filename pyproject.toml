@@ -68,3 +68,4 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 where = ["."]
+exclude = ["MemoryHPT", "MemoryHPT.*"]

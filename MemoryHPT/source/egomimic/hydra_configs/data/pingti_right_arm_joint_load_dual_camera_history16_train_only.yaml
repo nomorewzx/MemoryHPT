@@ -1,0 +1,12 @@
+defaults:
+  - pingti_right_arm_joint_load_dual_camera_train_only
+  - _self_
+
+train_datasets:
+  so100_singlearm:
+    resolver:
+      key_map:
+        history_horizon: 16
+        include_action_history: true
+    transform_list:
+      include_action_history: true
