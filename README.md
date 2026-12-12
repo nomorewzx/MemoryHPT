@@ -6,7 +6,7 @@ MemoryHPT extends the HPT policy in EgoVerse/EgoMimic with causal visual memory 
 
 The implementation keeps the `egomimic` Python package name so existing imports and checkpoints remain compatible. There is one source tree; no archive restoration or patch application is required.
 
-[中文训练与推理指南](MemoryHPT/README.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Inference](docs/inference.md) · [Documentation index](docs/README.md)
+[中文训练与推理指南](MemoryHPT/README.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Inference](docs/inference.md) · [Your own robot](#inference-on-your-own-robot) · [Documentation index](docs/README.md)
 
 ## Features
 
@@ -14,6 +14,7 @@ The implementation keeps the `egomimic` Python package name so existing imports 
 - **Optional target conditioning:** a current-frame wrist-camera target description with a learned NULL state when no target is available.
 - **Joint-action prediction:** flow-matching action chunks, including query-relative arm-joint targets and absolute gripper commands.
 - **Training and inference tools:** asynchronous visual encoding, offline evaluation, and PingTi/SO100 rollout entry points.
+- **Custom robot integration:** a hardware-independent inference API, checkpoint schema inspection, and a driver adapter example.
 - **Human intervention:** Gamepad takeover and SO101-assisted DAgger recording and replay.
 
 ## Installation
@@ -66,16 +67,36 @@ Outputs are written under `logs/memoryhpt/<description>/`, or the directory spec
 
 ## Inference
 
-For your own robot, use the [hardware-independent inference API](docs/custom_robot_inference.md). It reads the checkpoint's camera/state schema and action dimensions, and returns action chunks for your driver to execute. A new robot needs a checkpoint trained for its sensors and action representation; an adapter alone does not transfer PingTi weights to another embodiment.
+### Inference on your own robot
 
-Inspect a checkpoint without connecting to hardware (`my_robot` is its registered training domain):
+[`MemoryHPTPolicy`](egomimic/inference/policy.py) loads a checkpoint and returns action chunks without importing a robot driver. Camera keys, state shapes, history settings and action dimensions come from the checkpoint. Your adapter maps sensor readings to this schema and converts predicted actions into commands for your robot.
+
+Start with a checkpoint trained or fine-tuned for your robot's sensors, joint order, units and action representation. An adapter alone does not make PingTi weights work on a different robot. For a new training domain, follow the [embodiment registration and training steps](docs/custom_robot_inference.md#start-with-a-matching-checkpoint).
+
+1. **Inspect the input/output contract.** Replace `my_robot` with the registered training domain stored in your checkpoint:
 
 ```bash
 python -m egomimic.inference --checkpoint ./weights/my-robot.ckpt \
   --embodiment my_robot --describe
 ```
 
-The existing PingTi and SO100 hardware integrations remain available. Use a checkpoint, camera arrangement and robot calibration matching the training schema. The PingTi asynchronous entry point is:
+2. **Check inference offline.** Save a prepared observation as `observation.npz`, using the reported keys and unbatched shapes. Images must be RGB floats in `[0,1]`; states use training units before normalization. Include the required history and boolean validity masks, and omit future action labels:
+
+```bash
+python -m egomimic.inference --checkpoint ./weights/my-robot.ckpt \
+  --embodiment my_robot --input-npz observation.npz \
+  --output-npy ./outputs/actions.npy --device cpu
+```
+
+3. **Connect your driver.** Implement `connect`, `observe`, `decode_actions`, `send_action` and `close` using the [robot adapter example](examples/custom_robot_inference.py). The reference loop builds observation history, predicts a chunk and executes a prefix before replanning. Start with `dry_run=True` to read observations and predict without sending commands.
+
+The API applies saved normalization and returns actions in the training representation. Your adapter handles query-relative action decoding, coordinate transforms or IK, command limits and execution timing. The generic path recomputes RGB features for each query; measure its latency on your hardware. Each new robot needs validation with its own checkpoint and driver.
+
+See the [full custom robot guide](docs/custom_robot_inference.md) for Python API usage, causal history construction and action-history requirements.
+
+### Existing PingTi and SO100 integrations
+
+Use a checkpoint, camera arrangement and robot calibration matching the training schema. The PingTi asynchronous entry point is:
 
 ```bash
 python -m egomimic.robot.pingti_hpt_joint_receding_rollout_async_resnet --help

@@ -156,13 +156,34 @@ python -m egomimic.trainHydra \
 
 ## 6. 推理：History8 与目标条件
 
-### 自定义机器人接入
+### 6.1 自定义机器人推理
 
 自有机器人可使用 [`egomimic.inference`](../egomimic/inference/policy.py) 的 `MemoryHPTPolicy`，输入按 checkpoint schema 整理的图像与状态，输出未归一化的动作 chunk。相机数量、状态维度、动作维度和历史长度从 checkpoint 读取；机器人驱动负责读取观测、坐标/单位转换及执行命令。
 
-完整的 [自定义机器人接入指南](../docs/custom_robot_inference.md) 包含 schema 检查、NPZ 离线推理、历史窗口构建和 [适配器示例](../examples/custom_robot_inference.py)。模型接口通用不代表权重可以跨机器人直接复用：自由度、传感器或动作定义不同，需要用匹配的数据与配置训练或微调 checkpoint。下面是已有 PingTi/SO100 集成的用法。
+先准备匹配的 checkpoint：传感器、关节顺序、单位及动作定义必须与训练一致。自由度或动作定义不同，需要用自己的数据与配置训练或微调；仅实现驱动适配器不能让 PingTi 权重直接适用于任意机器人。新机器人的 embodiment 注册与训练配置见[接入指南](../docs/custom_robot_inference.md#start-with-a-matching-checkpoint)。
 
-### 6.1 普通 History8 异步推理
+1. **检查模型输入输出。** 将 `my_robot` 替换为 checkpoint 中已注册的训练域名称；此命令不连接硬件：
+
+```bash
+python -m egomimic.inference --checkpoint ./weights/my-robot.ckpt \
+  --embodiment my_robot --describe
+```
+
+2. **先做离线推理。** 按输出的字段与形状准备 `observation.npz`，不添加 batch 维。图像使用 `[0,1]` 范围的 RGB 浮点数据，状态保留训练单位且不提前归一化；包含模型需要的历史窗口和布尔有效性 mask，不包含未来动作标签：
+
+```bash
+python -m egomimic.inference --checkpoint ./weights/my-robot.ckpt \
+  --embodiment my_robot --input-npz observation.npz \
+  --output-npy ./outputs/actions.npy --device cpu
+```
+
+3. **接入自己的驱动。** 参考[适配器示例](../examples/custom_robot_inference.py)，实现 `connect`、`observe`、`decode_actions`、`send_action`、`close`。示例循环每个控制 tick 读取观测，构建历史，预测动作 chunk，执行一段后重新规划。先使用 `dry_run=True`，读取观测并预测但不发送动作。
+
+模型 API 会应用 checkpoint 中的归一化统计；输出仍采用训练时的动作表示。驱动适配器负责相对动作还原、坐标变换或 IK、动作限幅和执行时序。通用路径每次 query 重新编码 RGB 历史，需要在自己的硬件上测量延迟并验证控制行为。
+
+完整的 [自定义机器人接入指南](../docs/custom_robot_inference.md) 包含 Python API 用法、历史窗口构建和已执行动作历史的要求。下面是已有 PingTi/SO100 集成的用法。
+
+### 6.2 普通 History8 异步推理
 
 设置设备和 checkpoint，使用与训练一致的两路相机方向、校准和动作表示：
 
@@ -195,7 +216,7 @@ python -m egomimic.robot.pingti_hpt_joint_receding_rollout_async_resnet \
 
 运行时每个控制 tick 编码新图像并更新历史缓存；query 时复用缓存，预测 100 步，重采样为 30 步，执行前 25 步后再规划。历史长度和 schema 从 checkpoint 读取，不应随意覆盖。同步入口是 `pingti_hpt_joint_receding_rollout.py`。
 
-### 6.2 目标条件 checkpoint：NULL 模式与在线跟踪
+### 6.3 目标条件 checkpoint：NULL 模式与在线跟踪
 
 使用上面的完整命令，将入口替换为：
 
@@ -222,7 +243,7 @@ egomimic/robot/pingti_hpt_target_conditioned_receding_rollout_async_resnet.py
 
 其他目标获取参数见 `--help`，公开推理命令见[推理指南](../docs/inference.md)。SO100 使用对应的 `so100_hpt_receding_rollout*.py`，其机器人类型和校准不能与 PingTi 混用。
 
-### 6.3 离线比较目标条件
+### 6.4 离线比较目标条件
 
 有标注数据但没有机器人时，可以比较同一帧的正确目标、NULL 和错误目标条件：
 
