@@ -1,9 +1,0 @@
-defaults:
-  - pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_target_condition_jujube_597ep_noval
-  - _self_
-
-train_datasets:
-  so100_singlearm:
-    resolver:
-      folder_path: ${oc.env:PINGTI_TARGET_CONDITION_RESNET18_FEATURE_ZARR_ROOT}
-

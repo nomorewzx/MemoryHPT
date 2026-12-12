@@ -29,8 +29,4 @@ Coordinates are normalized to the wrist image. Invalid rows are all zero. Missin
 
 An overlay links existing arrays back to the source episodes. Keep the original dataset accessible, and account for those links when moving data to another machine. The overlay alone is not a self-contained copy of the dataset.
 
-## Cached features
-
-Use the same per-camera backbone weights as the initialization checkpoint when precomputing features. Cached training does not perform a new random RGB augmentation each time a sample is read. The hybrid encoder retains the raw-image path for rollout.
-
 Datasets, annotations, calibration and pretrained weights are not included in this repository. Historical scripts for specific cloud exports are in `deploy/`; configure their storage locations separately if you use them.

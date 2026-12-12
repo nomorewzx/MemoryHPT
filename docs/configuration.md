@@ -1,6 +1,6 @@
 # Configuration and local paths
 
-The public configurations are `memoryhpt_history8`, `memoryhpt_target` and `memoryhpt_cached` in `egomimic/hydra_configs/`. They inherit the existing model architecture and expose a consistent environment-variable interface.
+The public configurations are `memoryhpt_history8` and `memoryhpt_target` in `egomimic/hydra_configs/`. They inherit the existing model architecture and expose a consistent environment-variable interface.
 
 Copy `.env.example` to `.env`, edit it, and load it explicitly:
 
@@ -14,7 +14,6 @@ set +a
 | --- | --- |
 | `MEMORYHPT_DATA_ROOT` | Episode-level joint/load dual-camera Zarr root |
 | `MEMORYHPT_TARGET_DATA_ROOT` | Target-conditioned Zarr overlay |
-| `MEMORYHPT_FEATURE_DATA_ROOT` | Precomputed target-conditioned ResNet18 feature dataset |
 | `MEMORYHPT_INIT_CHECKPOINT` | Matching History8 Base checkpoint used for initialization |
 | `MEMORYHPT_NORM_STATS` | Normalization JSON file or directory exported from the base checkpoint |
 | `MEMORYHPT_RUNS_DIR` | Output root; defaults to `./logs` |

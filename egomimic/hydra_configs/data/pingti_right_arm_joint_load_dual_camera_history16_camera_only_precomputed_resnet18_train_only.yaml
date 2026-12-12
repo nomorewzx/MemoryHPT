@@ -1,8 +1,0 @@
-defaults:
-  - pingti_right_arm_joint_load_dual_camera_history16_camera_only_train_only
-  - _self_
-
-train_datasets:
-  so100_singlearm:
-    resolver:
-      folder_path: ${oc.env:MEMORYHPT_RESNET18_FEATURE_ZARR_ROOT}

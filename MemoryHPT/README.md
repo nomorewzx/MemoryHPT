@@ -16,7 +16,7 @@ set +a
 
 `.env` 不会自动加载。源码在 `egomimic/`，配置在 `egomimic/hydra_configs/`，说明与实验记录在 `docs/`，部署模板在 `deploy/`。数据、权重和校准文件需要自行准备，不随代码提供。
 
-公开训练入口为 `memoryhpt_history8`、`memoryhpt_target`、`memoryhpt_cached`。完整环境变量说明见[配置指南](../docs/configuration.md)，数据字段见[数据约定](../docs/data.md)。
+公开训练入口为 `memoryhpt_history8`、`memoryhpt_target`。完整环境变量说明见[配置指南](../docs/configuration.md)，数据字段见[数据约定](../docs/data.md)。
 
 ## 2. MemoryHPT 做了什么
 
@@ -53,7 +53,6 @@ set +a
 | HPT 集成及反事实损失 | [hpt.py](../egomimic/algo/hpt.py) |
 | 可选目标 token | [models/target_condition.py](../egomimic/models/target_condition.py) |
 | 数据适配与目标采样 | [rldb/zarr/target_condition.py](../egomimic/rldb/zarr/target_condition.py) |
-| 缓存特征/原始图像双路径 | [precomputed_visual_features.py](../egomimic/models/precomputed_visual_features.py) |
 | 在线目标获取与跟踪 | [online_apricot_target_tracker.py](../egomimic/robot/online_apricot_target_tracker.py) |
 
 ## 3. 环境和数据
@@ -155,35 +154,9 @@ python -m egomimic.trainHydra \
 
 反事实排序是另外的实验路径：`train_zarr_pingti_target_condition_history8_base_full_ranking`。它还需要 reviewed A/B manifest、`target_condition_b` 和 `target_pair_valid` 数据；普通 target 微调不要求启用它。详见 [目标条件实验说明](../docs/target_conditioned_history8_base_experiment.md)。
 
-## 6. 可选：预计算 ResNet18 特征训练
+## 6. 推理：History8 与目标条件
 
-固定视觉 backbone 时，可以先缓存每帧的 layer4 特征，训练时只执行投影、memory、trunk 和 action head。缓存应使用与初始化 checkpoint 一致的**每个相机的 backbone 权重**；已经微调过的视觉编码器不能用默认 ImageNet 权重代替。
-
-沿用上一节的初始化 checkpoint 和 norm stats：
-
-```bash
-export MEMORYHPT_FEATURE_DATA_ROOT=./data/target-resnet18
-
-python -m egomimic.scripts.precompute_resnet18_features_zarr \
-  --input-root "$MEMORYHPT_TARGET_DATA_ROOT" \
-  --output-root "$MEMORYHPT_FEATURE_DATA_ROOT" \
-  --checkpoint "$MEMORYHPT_INIT_CHECKPOINT" \
-  --device cuda \
-  --batch-size 32 \
-  --decode-workers 8 \
-  --storage-dtype float16 \
-  --compute-dtype bfloat16
-
-python -m egomimic.trainHydra \
-  --config-name=memoryhpt_cached \
-  description=memoryhpt_target_history8_cached
-```
-
-缓存训练使用 `CachedResNet18Encoder`，raw RGB 推理仍通过它内置的冻结 ResNet 路径，无需在机器人上生成 Zarr 特征文件。预计算后不会为每次训练采样重新做图像增强；它与原始图像训练的区别不只是运行速度。缓存格式和检查方式见 [预计算说明](../docs/precomputed_resnet18_feature_training.md)。
-
-## 7. 推理：History8 与目标条件
-
-### 7.1 普通 History8 异步推理
+### 6.1 普通 History8 异步推理
 
 设置设备和 checkpoint，使用与训练一致的两路相机方向、校准和动作表示：
 
@@ -216,7 +189,7 @@ python -m egomimic.robot.pingti_hpt_joint_receding_rollout_async_resnet \
 
 运行时每个控制 tick 编码新图像并更新历史缓存；query 时复用缓存，预测 100 步，重采样为 30 步，执行前 25 步后再规划。历史长度和 schema 从 checkpoint 读取，不应随意覆盖。同步入口是 `pingti_hpt_joint_receding_rollout.py`。
 
-### 7.2 目标条件 checkpoint：NULL 模式与在线跟踪
+### 6.2 目标条件 checkpoint：NULL 模式与在线跟踪
 
 使用上面的完整命令，将入口替换为：
 
@@ -243,7 +216,7 @@ egomimic/robot/pingti_hpt_target_conditioned_receding_rollout_async_resnet.py
 
 其他目标获取参数见 `--help`，公开推理命令见[推理指南](../docs/inference.md)。SO100 使用对应的 `so100_hpt_receding_rollout*.py`，其机器人类型和校准不能与 PingTi 混用。
 
-### 7.3 离线比较目标条件
+### 6.3 离线比较目标条件
 
 有标注数据但没有机器人时，可以比较同一帧的正确目标、NULL 和错误目标条件：
 
@@ -258,6 +231,6 @@ python -m egomimic.scripts.evaluate_optional_target_condition \
 
 该评估衡量条件对动作预测的影响，不等同于真机任务成功率。
 
-## 8. 其他实验配置
+## 7. 其他实验配置
 
 History16、stride-2、current-only、Tiny 和反事实排序等历史配置仍保留在 `egomimic/hydra_configs/`，便于复现实验。它们不是可随意互换的别名。历史记录见[文档索引](../docs/README.md)，贡献与检查方式见[CONTRIBUTING.md](../CONTRIBUTING.md)。

@@ -84,6 +84,4 @@ Rollout 实验：
 ## 新的 Target Condition rolloout 参数
 1. 原 ckpt CKPT="./outputs/target_condition_history8_jujube_426ep_v1/control/checkpoints/step_30000.ckpt"
 2. 新 ckpt logs/pingti_hpt/hpt_fm_pingti_jujube_target_condition_base_history8_597ep_noval_warmstart66k_resetopt_45k_mb16x2_w6pf1/checkpoints/step_10000.ckpt
-3. Precompute feature 后的 15k ckpt logs/pingti_hpt/hpt_fm_pingti_jujube_target_condition_base_history8_597ep_noval_cached_resnet18_resume10k_mb32x1/checkpoints/step_15000.ckpt
-4. Precompute feature 后的 30k ckpt logs/pingti_hpt/hpt_fm_pingti_jujube_target_condition_base_history8_597ep_noval_cached_resnet18_resume10k_mb32x1/checkpoints/step_30000.ckpt
 ## Resample 到20，检查加速效果

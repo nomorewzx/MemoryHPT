@@ -1039,7 +1039,6 @@ class ZarrDataset(torch.utils.data.Dataset):
         self.metadata = None
         self._image_keys = None  # Lazy-loaded set of JPEG-encoded keys
         self._json_keys = None  # Lazy-loaded set of JSON-encoded keys
-        self._preserve_float16_keys = None
         self._annotations = None
         self.init_episode()
 
@@ -1061,7 +1060,6 @@ class ZarrDataset(torch.utils.data.Dataset):
         # Detect JPEG-encoded image keys from metadata
         self._image_keys = self._detect_image_keys()
         self._json_keys = self._detect_json_keys()
-        self._preserve_float16_keys = self._detect_preserve_float16_keys()
 
     def _detect_image_keys(self) -> set[str]:
         """
@@ -1082,25 +1080,6 @@ class ZarrDataset(torch.utils.data.Dataset):
         """
         features = self.metadata.get("features", {})
         return {key for key, info in features.items() if info.get("dtype") == "json"}
-
-    def _detect_preserve_float16_keys(self) -> set[str]:
-        """Identify explicit half-precision feature-cache arrays.
-
-        Regular dataset arrays continue to be converted to float32.  The
-        precomputed ResNet cache is deliberately stored as float16, and its
-        metadata marks it as such so host memory and PCIe traffic stay small.
-        """
-        features = self.metadata.get("features", {})
-        return {
-            key
-            for key, info in features.items()
-            if info.get("dtype") == "float16"
-            and (
-                "precomputed" in str(info.get("semantics", "")).lower()
-                or "resnet" in str(info.get("semantics", "")).lower()
-                or "feature_instance" in info.get("names", [])
-            )
-        }
 
     @staticmethod
     def _decode_json_entry(value):
@@ -1370,10 +1349,7 @@ class ZarrDataset(torch.utils.data.Dataset):
         for k, v in data.items():
             if isinstance(v, np.ndarray):
                 data[k] = torch.from_numpy(v)
-                if (
-                    data[k].dtype != torch.bool
-                    and k not in self._preserve_float16_keys
-                ):
+                if data[k].dtype != torch.bool:
                     data[k] = data[k].to(torch.float32)
 
         data["metadata.robot_name"] = get_embodiment_id(self.embodiment)

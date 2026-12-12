@@ -11,8 +11,10 @@
 2. **连续采摘多个 Apricot（PingTi，5.381 h 数据）**：沿用 Experiment 1 得到的 History8
    recipe，引入 query-relative joint action，再次做 History vs Current Only 对比。
 
-模型结构与 rollout 数据流见 [hpt_temporal_history.md](hpt_temporal_history.md)；视觉特征预计算
-方案见 [precomputed_resnet18_feature_training.md](precomputed_resnet18_feature_training.md)。
+模型结构与 rollout 数据流见 [hpt_temporal_history.md](hpt_temporal_history.md)。
+
+离线预计算视觉特征的实验路径已因实机效果不佳移除，相关代码、配置和启动命令不再提供。
+下文保留其历史测量和 checkpoint 标识以便追溯，不作为当前使用入口；实机推理的在线历史特征缓存继续保留。
 
 ## 1. 一页结论
 
@@ -333,7 +335,7 @@ Experiment 2 得到两层互相独立的工程证据：
    而纯 stride-2 会明显伤害表现。
 3. Camera-only history 足以得到强策略，但现有数据不能证明历史 action/load/proprio 没有贡献。
 4. 通用 ImageNet ResNet 直接 frozen/cached 的联合方案效果差；当前 recipe 必须保留 trainable
-   ResNet。Task-adapted encoder 冻结后再预计算仍是尚未完成的独立实验。
+   ResNet。离线预计算训练路径现已移除。
 5. Experiment 2 支持 query-relative joint action 对相机/枝条几何变化下的鲁棒性很重要。
 6. Async ResNet cache 将 History 的主要额外代价限制在训练阶段，部署延迟只小幅增加。
 
@@ -357,9 +359,7 @@ Experiment 2 得到两层互相独立的工程证据：
    动作本身不作为专家标签。
 4. 下地前建立 camera offset、枝条高度/深度、果实分布、光照和摆幅分层的 held-out setup，
    采用交替模型顺序和 matched reset。
-5. 验证“先获得 task-adapted ResNet，再冻结同一个 encoder 并预计算 current/history
-   features”的两阶段训练，降低后续 History 消融成本。
-6. Protocol 稳定后，再做 `camera + executed action`、`camera + proprio`、`camera + load`
+5. Protocol 稳定后，再做 `camera + executed action`、`camera + proprio`、`camera + load`
    以及“连续 H8 + 少量更早稀疏帧”的消融。
 
 ---

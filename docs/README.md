@@ -13,7 +13,6 @@
 ## Architecture and integrations
 
 - [Temporal visual memory](hpt_temporal_history.md)
-- [Precomputed ResNet18 features](precomputed_resnet18_feature_training.md)
 - [Gamepad intervention](pingti_gamepad_takeover.md)
 - [SO101 DAgger](pingti_so101_dagger.md)
 - [Deployment templates](../deploy/README.md)

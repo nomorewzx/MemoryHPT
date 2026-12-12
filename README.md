@@ -13,7 +13,7 @@ The implementation keeps the `egomimic` Python package name so existing imports 
 - **Causal visual history:** History8/History16 observations compressed into a fixed number of memory tokens.
 - **Optional target conditioning:** a current-frame wrist-camera target description with a learned NULL state when no target is available.
 - **Joint-action prediction:** flow-matching action chunks, including query-relative arm-joint targets and absolute gripper commands.
-- **Training and inference tools:** cached ResNet18 features, asynchronous visual encoding, offline evaluation, and PingTi/SO100 rollout entry points.
+- **Training and inference tools:** asynchronous visual encoding, offline evaluation, and PingTi/SO100 rollout entry points.
 - **Human intervention:** Gamepad takeover and SO101-assisted DAgger recording and replay.
 
 ## Installation
@@ -59,11 +59,10 @@ python -m egomimic.trainHydra --config-name memoryhpt_history8
 | --- | --- | --- |
 | `memoryhpt_history8` | History8 Base, raw images, query-relative actions | `MEMORYHPT_DATA_ROOT` |
 | `memoryhpt_target` | Add optional target conditioning to a Base checkpoint | `MEMORYHPT_TARGET_DATA_ROOT`, `MEMORYHPT_INIT_CHECKPOINT`, `MEMORYHPT_NORM_STATS` |
-| `memoryhpt_cached` | Target-conditioned training from cached backbone features | `MEMORYHPT_FEATURE_DATA_ROOT`, `MEMORYHPT_INIT_CHECKPOINT`, `MEMORYHPT_NORM_STATS` |
 
-`memoryhpt_history8` preserves the existing **train-only** experiment setup: it uses all episodes and does not run validation. The target and cached configurations use an episode validation split. Do not interpret training loss as held-out performance.
+`memoryhpt_history8` preserves the existing **train-only** experiment setup: it uses all episodes and does not run validation. The target configuration uses an episode validation split. Do not interpret training loss as held-out performance.
 
-Outputs are written under `logs/memoryhpt/<description>/`, or the directory specified by `MEMORYHPT_RUNS_DIR`. Use a new `description` for separate runs. Examples for target overlays, feature caching, fine-tuning and resume are in the [training guide](MemoryHPT/README.md).
+Outputs are written under `logs/memoryhpt/<description>/`, or the directory specified by `MEMORYHPT_RUNS_DIR`. Use a new `description` for separate runs. Examples for target overlays, fine-tuning and resume are in the [training guide](MemoryHPT/README.md).
 
 ## Inference
 

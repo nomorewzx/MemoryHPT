@@ -14,7 +14,6 @@ CONFIGS = ROOT / "egomimic" / "hydra_configs"
 VARIANTS = (
     ("memoryhpt_history8", "MEMORYHPT_DATA_ROOT"),
     ("memoryhpt_target", "MEMORYHPT_TARGET_DATA_ROOT"),
-    ("memoryhpt_cached", "MEMORYHPT_FEATURE_DATA_ROOT"),
 )
 
 
