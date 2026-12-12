@@ -1,0 +1,33 @@
+defaults:
+  - train_zarr_pingti_target_condition_history8_base
+  - _self_
+
+description: hpt_fm_pingti_target_condition_base_history8_offline_small
+
+model:
+  optimizer:
+    lr: 2e-5
+  scheduler:
+    T_max: 300
+  robomimic_model:
+    encoder_specs:
+      front_img_1:
+        freeze_backbone: true
+      front_img_2:
+        freeze_backbone: true
+
+trainer:
+  max_steps: 300
+  limit_val_batches: 50
+  check_val_every_n_epoch: 1
+  val_check_interval: 100
+  log_every_n_steps: 10
+  accumulate_grad_batches: 2
+
+callbacks:
+  model_checkpoint:
+    every_n_train_steps: 100
+
+norm_stats:
+  sample_frac: 1.0
+  max_samples: 1000

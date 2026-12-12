@@ -948,6 +948,59 @@ class NumpyToTensor(Transform):
         return batch
 
 
+class JointChunkToQueryDelta(Transform):
+    """Express future arm-joint targets relative to the current observation.
+
+    Every row in the action chunk uses the same query-time observation as its
+    anchor. The gripper stays absolute so open/close commands are not integrated.
+    """
+
+    def __init__(
+        self,
+        action_key: str,
+        observation_key: str,
+        output_action_key: str,
+        arm_dim: int = 5,
+    ):
+        if arm_dim <= 0:
+            raise ValueError(f"arm_dim must be positive, got {arm_dim}")
+        self.action_key = action_key
+        self.observation_key = observation_key
+        self.output_action_key = output_action_key
+        self.arm_dim = int(arm_dim)
+
+    def transform(self, batch: dict) -> dict:
+        actions = np.asarray(batch[self.action_key])
+        observation = np.asarray(batch[self.observation_key])
+        if actions.ndim != 2:
+            raise ValueError(
+                "JointChunkToQueryDelta expects a (T,D) action chunk, got "
+                f"{actions.shape} for key '{self.action_key}'"
+            )
+        if observation.ndim != 1:
+            raise ValueError(
+                "JointChunkToQueryDelta expects a (D,) query observation, got "
+                f"{observation.shape} for key '{self.observation_key}'"
+            )
+        if actions.shape[-1] != observation.shape[-1]:
+            raise ValueError(
+                "Action and observation dimensions must match, got "
+                f"{actions.shape[-1]} and {observation.shape[-1]}"
+            )
+        if self.arm_dim >= actions.shape[-1]:
+            raise ValueError(
+                "arm_dim must leave at least one absolute gripper dimension; "
+                f"got arm_dim={self.arm_dim}, action_dim={actions.shape[-1]}"
+            )
+
+        relative_actions = actions.copy()
+        relative_actions[:, : self.arm_dim] -= observation[None, : self.arm_dim]
+        batch[self.output_action_key] = relative_actions
+        if self.output_action_key != self.action_key:
+            del batch[self.action_key]
+        return batch
+
+
 def build_so100_singlearm_transform_list(
     *,
     obs_raw_key: str = "obs_ee_pose_cam_rotvec",
@@ -1031,6 +1084,8 @@ def build_so100_singlearm_joint_transform_list(
     history_actions_key: str = "observations.history.actions_joint",
     obs_key: str = "observations.state.joint_pos",
     load_key: str = "observations.state.joint_load",
+    relative_joint_actions: bool = False,
+    relative_actions_key: str = "actions_joint_query_delta",
     chunk_length: int = 64,
     stride: int = 1,
 ) -> list[Transform]:
@@ -1048,13 +1103,27 @@ def build_so100_singlearm_joint_transform_list(
             output_action_key=actions_key,
             stride=stride,
         ),
+    ]
+    output_actions_key = actions_key
+    if relative_joint_actions:
+        transforms.append(
+            JointChunkToQueryDelta(
+                action_key=actions_key,
+                observation_key=obs_raw_key,
+                output_action_key=relative_actions_key,
+                arm_dim=5,
+            )
+        )
+        output_actions_key = relative_actions_key
+
+    transforms.append(
         ConcatKeys(
             key_list=[obs_raw_key],
             new_key_name=obs_key,
             delete_old_keys=True,
-        ),
-    ]
-    tensor_keys = [actions_key, obs_key]
+        )
+    )
+    tensor_keys = [output_actions_key, obs_key]
     keys_to_delete = [action_raw_key]
     if load_raw_key is not None:
         transforms.append(

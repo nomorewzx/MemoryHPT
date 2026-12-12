@@ -1,0 +1,19 @@
+defaults:
+  - pingti_right_arm_joint_load_dual_camera_history8_camera_only_relative_joint_train_only
+  - _self_
+
+train_datasets:
+  so100_singlearm:
+    resolver:
+      folder_path: ${oc.env:PINGTI_RESNET18_FEATURE_ZARR_ROOT}
+
+valid_datasets: {}
+valid_dataloader_params: {}
+
+train_dataloader_params:
+  so100_singlearm:
+    batch_size: 32
+    num_workers: 6
+    prefetch_factor: 1
+    persistent_workers: true
+    pin_memory: true

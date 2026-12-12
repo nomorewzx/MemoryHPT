@@ -63,30 +63,38 @@ GRIPPER_NAME = "gripper"
 ACTION_REPRESENTATION_CAMERA_YPR = "camera_ypr"
 ACTION_REPRESENTATION_BASE_YPR = "base_ypr"
 ACTION_REPRESENTATION_JOINT = "joint"
+ACTION_REPRESENTATION_JOINT_QUERY_DELTA = "joint_query_delta"
 ACTION_REPRESENTATIONS = (
     ACTION_REPRESENTATION_CAMERA_YPR,
     ACTION_REPRESENTATION_BASE_YPR,
     ACTION_REPRESENTATION_JOINT,
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA,
 )
 ACTION_KEY_BY_REPRESENTATION = {
     ACTION_REPRESENTATION_CAMERA_YPR: "so100_singlearm_actions_cartesian",
     ACTION_REPRESENTATION_BASE_YPR: "so100_singlearm_actions_cartesian",
     ACTION_REPRESENTATION_JOINT: "so100_singlearm_actions_joint",
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA: (
+        "so100_singlearm_actions_joint_query_delta"
+    ),
 }
 RAW_STATE_KEY_BY_REPRESENTATION = {
     ACTION_REPRESENTATION_CAMERA_YPR: "observations.state.ee_pose",
     ACTION_REPRESENTATION_BASE_YPR: "observations.state.ee_pose",
     ACTION_REPRESENTATION_JOINT: "observations.state.joint_pos",
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA: "observations.state.joint_pos",
 }
 RAW_ACTION_KEY_BY_REPRESENTATION = {
     ACTION_REPRESENTATION_CAMERA_YPR: "actions_cartesian",
     ACTION_REPRESENTATION_BASE_YPR: "actions_cartesian",
     ACTION_REPRESENTATION_JOINT: "actions_joint",
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA: "actions_joint_query_delta",
 }
 ACTION_DIM_BY_REPRESENTATION = {
     ACTION_REPRESENTATION_CAMERA_YPR: 7,
     ACTION_REPRESENTATION_BASE_YPR: 7,
     ACTION_REPRESENTATION_JOINT: 6,
+    ACTION_REPRESENTATION_JOINT_QUERY_DELTA: 6,
 }
 DEFAULT_QUERY_FREQUENCY = 30
 DEFAULT_RESAMPLED_ACTION_LEN = 45
@@ -282,6 +290,8 @@ class SO100Kinematics:
 
 
 class SO100HPTPolicy:
+    history_encoder_name = "sync-per-observation"
+
     def __init__(
         self,
         checkpoint: str | Path,
@@ -324,6 +334,15 @@ class SO100HPTPolicy:
         self.wrapper.model.device = self.device
         self.embodiment_name = "so100_singlearm"
         self.embodiment_id = get_embodiment_id(self.embodiment_name)
+        checkpoint_action_key = getattr(self.wrapper.model, "ac_keys", {}).get(
+            self.embodiment_id
+        )
+        if checkpoint_action_key != self.raw_action_key:
+            raise ValueError(
+                "Checkpoint/action-representation mismatch: checkpoint predicts "
+                f"{checkpoint_action_key!r}, but --action-representation "
+                f"{self.action_representation!r} expects {self.raw_action_key!r}."
+            )
         self.expected_proprio_keys = list(
             getattr(self.wrapper.model, "proprio_keys", {}).get(self.embodiment_id, [])
         )
@@ -603,6 +622,27 @@ class SO100HPTPolicy:
             )
         self._executed_action_history.append(action.copy())
 
+    def _dummy_actions_from_state(self, state: np.ndarray) -> np.ndarray:
+        state = np.asarray(state, dtype=np.float32)
+        if state.shape != (self.action_dim,):
+            raise ValueError(
+                f"Dummy-action state must have shape ({self.action_dim},), "
+                f"got {state.shape}"
+            )
+        dummy_actions = np.repeat(
+            state[None],
+            self.action_horizon,
+            axis=0,
+        )
+        action_representation = getattr(
+            self,
+            "action_representation",
+            ACTION_REPRESENTATION_JOINT,
+        )
+        if action_representation == ACTION_REPRESENTATION_JOINT_QUERY_DELTA:
+            dummy_actions[:, :5] = 0.0
+        return dummy_actions
+
     def _history_inputs(self) -> tuple[dict, dict[str, torch.Tensor]]:
         if not self._observation_history:
             raise RuntimeError(
@@ -619,11 +659,7 @@ class SO100HPTPolicy:
         )
 
         latest_state = padded_observations[-1]["raw_states"][self.raw_state_key]
-        dummy_actions = np.repeat(
-            latest_state[None],
-            self.action_horizon,
-            axis=0,
-        )
+        dummy_actions = self._dummy_actions_from_state(latest_state)
         raw_sample: dict[str, torch.Tensor] = {
             self.raw_action_key: torch.from_numpy(dummy_actions).unsqueeze(0),
             "history_pad_mask": torch.from_numpy(observation_mask).unsqueeze(0),
@@ -747,13 +783,14 @@ class SO100HPTPolicy:
                 f"{DEFAULT_TOP_RAW_IMAGE_KEY!r} and {DEFAULT_WRIST_RAW_IMAGE_KEY!r}."
             )
         front = self._image_to_chw_float(image)
-        state = torch.as_tensor(np.asarray(policy_state, dtype=np.float32))
+        state_np = np.asarray(policy_state, dtype=np.float32)
+        state = torch.as_tensor(state_np)
         if state.shape != (self.action_dim,):
             raise ValueError(
                 f"{self.action_representation} policy state must have shape "
                 f"({self.action_dim},), got {tuple(state.shape)}"
             )
-        dummy_actions = state.view(1, self.action_dim).repeat(self.action_horizon, 1)
+        dummy_actions = torch.from_numpy(self._dummy_actions_from_state(state_np))
         batch = {
             "so100_singlearm": {
                 "observations.images.front_img_1": front.unsqueeze(0),
@@ -2057,7 +2094,7 @@ def run(args: argparse.Namespace) -> None:
         f"[so100] temporal_history={policy.uses_temporal_history} "
         f"history_horizon={policy.history_horizon} "
         f"history_actions_enabled={policy.history_actions_enabled} "
-        "history_encoder=sync-per-observation"
+        f"history_encoder={policy.history_encoder_name}"
     )
     print(f"[so100] dry_run: {dry_run}  enable_motors: {args.enable_motors}")
     print(

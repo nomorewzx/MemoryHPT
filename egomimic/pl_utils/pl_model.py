@@ -221,6 +221,13 @@ class ModelWrapper(LightningModule):
         info["losses"] = TensorUtils.detach(losses)
         for k, v in self.model.log_info(info).items():
             self.log("Train/" + k, v, sync_dist=True, on_step=False, on_epoch=True)
+        self.log(
+            "Train/Step_Loss",
+            losses["action_loss"],
+            sync_dist=True,
+            on_step=True,
+            on_epoch=False,
+        )
 
         return losses["action_loss"]
 

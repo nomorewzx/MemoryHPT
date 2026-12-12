@@ -1,0 +1,27 @@
+defaults:
+  - hpt_bc_so100_singlearm_joint_load_dual_camera_history16_camera_only_base
+  - _self_
+
+robomimic_model:
+  encoder_specs:
+    front_img_1:
+      _target_: egomimic.models.precomputed_visual_features.CachedResNet18Encoder
+      input_dim: 512
+      output_dim: 256
+      resnet_model: resnet18
+      weights: DEFAULT
+    front_img_2:
+      _target_: egomimic.models.precomputed_visual_features.CachedResNet18Encoder
+      input_dim: 512
+      output_dim: 256
+      resnet_model: resnet18
+      weights: DEFAULT
+
+  # Cached features have already received ImageNet normalization. During live
+  # rollout the hybrid encoder applies the same normalization to raw RGB.
+  train_image_augs:
+    _target_: torchvision.transforms.Compose
+    transforms: []
+  eval_image_augs:
+    _target_: torchvision.transforms.Compose
+    transforms: []

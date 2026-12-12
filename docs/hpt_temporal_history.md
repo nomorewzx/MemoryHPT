@@ -4,12 +4,13 @@
 
 - 双相机、joint position、joint load 输入；
 - HPT Base（16 blocks）与 HPT 64-block；
-- current observation only 与 causal history-16；
+- current observation only 与 causal history-8/history-16；
 - flow-matching 100-step action-chunk head；
 - 训练命令、checkpoint schema 与 receding rollout 参数的对应关系。
 
-本文中的 rollout 示例以物理 SO100 follower 为准。物理 PingTi follower 应使用
-`egomimic/robot/pingti_hpt_joint_receding_rollout.py`，不要混用两种机器人的 calibration namespace。
+本文中的 rollout 示例以物理 SO100 follower 为准。物理 PingTi follower 的同步基线使用
+`egomimic/robot/pingti_hpt_joint_receding_rollout.py`，temporal-history 异步版本使用
+`egomimic/robot/pingti_hpt_joint_receding_rollout_async_resnet.py`；不要混用两种机器人的 calibration namespace。
 
 悬挂杏子任务的训练、rollout 原始结果和消融状态统一记录在
 [memoryhpt_apricot_experiment_log.md](memoryhpt_apricot_experiment_log.md)。
@@ -21,8 +22,8 @@
 设计遵循以下原则：
 
 1. **因果性**：决策时刻 `t` 只能使用 `t` 及以前的观测，以及 `t-1` 及以前实际执行的动作。
-2. **视觉 history 不重复编码**：rollout 每个控制 step 只编码新到达的两张图像，将视觉 feature 放入长度 16 的 cache；query 时复用 cache。
-3. **固定 memory 长度**：16 步、多模态 history 经过 Perceiver-style TemporalMemory 压缩为 8 或 16 个 token，HPT trunk 的输入长度不会随 history 长度线性增长。
+2. **视觉 history 不重复编码**：rollout 每个控制 step 只编码新到达的两张图像，将视觉 feature 放入 checkpoint 指定长度的 cache；query 时复用 cache。
+3. **固定 memory 长度**：8/16 步、多模态 history 经过 Perceiver-style TemporalMemory 压缩为固定数量的 token，HPT trunk 的输入长度不会随 history 长度线性增长。
 4. **保持 action head 不变**：current-only/history、Base/64-block 都使用相同的 100-step、6D joint flow-matching head，便于公平比较。
 5. **训练与 rollout schema 一致**：相机、joint load、history action 和归一化统计均由 checkpoint 保存的 schema 决定；rollout 只提供对应的真实传感器数据。
 
@@ -446,7 +447,7 @@ python egomimic/robot/so100_hpt_receding_rollout.py \
 - load checkpoint 会自动启用 force proxy；也可以显式传 `--use-force-proxy`。若显式传 `--no-use-force-proxy`，脚本会拒绝 load checkpoint。
 - 更换为 64-block 或 history16 checkpoint 时，只需替换 `CKPT`。不要手工传 blocks、memory tokens 或 history length。
 
-### 9.1 History16 的独立 async-ResNet rollout
+### 9.1 Temporal History 的独立 async-ResNet rollout
 
 为了保留同步实现用于严格 A/B，对应的异步方案使用独立入口：
 
@@ -455,7 +456,7 @@ egomimic/robot/so100_hpt_receding_rollout_async_resnet.py
 ```
 
 它复用同步脚本完全相同的 robot source、action queue、resample/blend、safety、logging
-和 video 逻辑，只替换 History16 policy 的 observation-record 路径：
+和 video 逻辑，只替换 temporal-history policy 的 observation-record 路径：
 
 ```text
 control thread                  ResNet worker
@@ -470,7 +471,7 @@ execute next action             top/wrist ResNet18
 control thread 同步执行 TemporalMemory + HPT + FM；因此这是“方案 A”，尚未异步 policy
 query。
 
-使用 History16 checkpoint 时，将同步命令中的脚本名替换为：
+使用 History8/History16 checkpoint 时，将同步命令中的脚本名替换为：
 
 ```bash
 python egomimic/robot/so100_hpt_receding_rollout_async_resnet.py \
@@ -510,7 +511,7 @@ history 时间错位，发生任何 drop 后下一次 query 会拒绝推理并�
 
 ### 9.2 无机器人 async benchmark
 
-独立脚本可以使用 History16 checkpoint 和随机双相机图像模拟固定频率控制循环；该模式不会
+独立脚本可以使用 History8/History16 checkpoint 和随机双相机图像模拟固定频率控制循环；该模式不会
 打开 camera、serial port 或 motor：
 
 ```bash
@@ -548,6 +549,74 @@ python egomimic/robot/so100_hpt_receding_rollout_async_resnet.py \
 对比 rollout JSONL 中的 `history_encode_ms`、`inference_ms` 和 `loop_ms`，随机模型数据只用于
 性能基线。
 
+### 9.3 PingTi History8 camera-only rollout
+
+PingTi 保留同步入口用于 A/B，并新增独立异步入口：
+
+```text
+egomimic/robot/pingti_hpt_joint_receding_rollout_async_resnet.py
+```
+
+它与 SO100 async 版本共享同一个 non-blocking observation queue、ResNet worker 和
+query barrier，但继续使用 PingTi follower、Present_Load、joint safety、双相机录像以及
+默认保持 torque enabled 的 disconnect 行为。History horizon、stride 和 history modalities
+均从 checkpoint 读取；不要用 queue size 表示 history 长度。
+
+刚训练的 History8 camera-only checkpoint 使用如下模板：
+
+```bash
+CKPT=/home/zxwang/repos/fork_egoverse/EgoVerse/logs/pingti_hpt/hpt_fm_pingti_multi_apricot_dual_camera_base_history8_camera_only_scratch_equal_swing_epochs_mb16x2_ckpt6k/checkpoints/step_54000.ckpt
+
+python egomimic/robot/pingti_hpt_joint_receding_rollout_async_resnet.py \
+  --checkpoint "$CKPT" \
+  --action-representation joint \
+  --robot-type pingti_follower \
+  --port /dev/ttyUSB0 \
+  --robot-id bimanual_pingti_follower_right \
+  --camera-type opencv \
+  --camera 4 \
+  --camera-key front \
+  --wrist-camera 6 \
+  --wrist-camera-key wrist \
+  --camera-width 640 \
+  --camera-height 480 \
+  --camera-fps 30 \
+  --camera-fourcc MJPG \
+  --frequency 30 \
+  --query-frequency 40 \
+  --resampled-action-len 45 \
+  --rollout-blend-steps 5 \
+  --rollout-blend-dims pose \
+  --action-start-index 0 \
+  --no-use-history-actions \
+  --async-resnet-queue-size 8 \
+  --async-resnet-query-timeout-s 2.0 \
+  --max-steps 2700 \
+  --max-joint-delta-deg 10.0 \
+  --joint-limit-margin-deg 1.5 \
+  --max-gripper-delta 30.0 \
+  --lerobot-max-relative-target 20.0 \
+  --stuck-action warn \
+  --stuck-window 30 \
+  --post-rollout-hold-s 1.0 \
+  --print-every 30 \
+  --precision bf16 \
+  --keep-torque-on-disconnect \
+  --record-video
+```
+
+该命令默认 dry-run。确认相机方向、joint/load readback、预测值与 safety clipping 后才添加
+`--enable-motors`。这个 checkpoint 是 camera-only history，所以显式传
+`--no-use-history-actions`；current joint position 与 joint load 仍按 checkpoint schema 输入，
+只是它们不进入过去 8 步的 TemporalMemory。
+
+在本机 RTX 5080 Laptop、`lerobot_py312`、BF16、双路 640×480 随机图像下，用上述
+`step_54000.ckpt` 做 75-step/30 Hz、`query-frequency=40` smoke benchmark：75/75 帧完成
+encoding、`dropped=0`、queue 最大深度 1；control-thread submit median 为 0.046 ms，worker
+encode median 为 6.32 ms，两次 query 平均 34.10 ms。两次 30 Hz deadline miss 都发生在
+query step；该 benchmark 只验证执行路径与 queue 健康度，真实 camera/serial loop 延迟仍应
+以 rollout JSONL 为准。
+
 ## 10. 推荐的对比实验
 
 为了判断 history 是否确实帮助悬挂水果抓取，建议固定：
@@ -579,3 +648,5 @@ python egomimic/robot/so100_hpt_receding_rollout_async_resnet.py \
 - `egomimic/robot/so100_hpt_receding_rollout_async_resnet.py`：独立方案 A；非阻塞 observation queue、双相机 ResNet worker 与 query barrier。
 - `egomimic/robot/test_so100_hpt_receding_rollout_async_resnet.py`：async queue 顺序与 overflow 行为测试。
 - `egomimic/robot/pingti_hpt_joint_receding_rollout.py`：物理 PingTi follower rollout。
+- `egomimic/robot/pingti_hpt_joint_receding_rollout_async_resnet.py`：PingTi temporal-history 独立异步入口。
+- `egomimic/robot/test_pingti_hpt_joint_receding_rollout_async_resnet.py`：PingTi 参数分流与 policy 注入测试。

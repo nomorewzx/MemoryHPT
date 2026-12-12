@@ -68,6 +68,7 @@ Set your wandb project in ``egomimic/hydra_configs/logger/wandb.yaml``
 
 ## MemoryHPT cloud training
 
+- [MemoryHPT source archive, training and inference guide (中文)](./MemoryHPT/README.md)
 - [Vast.ai + Aliyun OSS + Supervisor runbook](./docs/vast_training_operations.md)
 - [Episode-wise Zarr transfer through Aliyun OSS](./docs/oss_zarr_episode_transfer.md)
 

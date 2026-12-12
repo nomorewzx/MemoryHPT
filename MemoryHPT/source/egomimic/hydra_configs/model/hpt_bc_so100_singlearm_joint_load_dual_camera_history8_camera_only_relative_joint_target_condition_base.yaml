@@ -1,0 +1,18 @@
+defaults:
+  - hpt_bc_so100_singlearm_joint_load_dual_camera_history8_camera_only_relative_joint_base
+  - _self_
+
+robomimic_model:
+  stem_specs:
+    so100_singlearm:
+      state_target_condition:
+        _target_: egomimic.models.target_condition.OptionalTargetConditionStem
+        input_dim: 10
+        output_dim: 256
+        widths: [256, 256]
+        condition_dropout: 0.25
+        max_age_s: 2.0
+        velocity_scale: 4.0
+        learned_null: true
+        specs:
+          random_horizon_masking: false

@@ -1,0 +1,32 @@
+{
+  "joint_axes": [
+    {"index": 0, "sign": 1.0},
+    {"index": 1, "sign": -1.0},
+    {"index": 4, "sign": -1.0},
+    {"index": 3, "sign": 1.0}
+  ],
+  "deadman": {
+    "kind": "axis",
+    "index": 2,
+    "rest": -1.0,
+    "active": 1.0,
+    "threshold": 0.5
+  },
+  "speed": {
+    "kind": "axis",
+    "index": 5,
+    "rest": -1.0,
+    "active": 1.0,
+    "threshold": 0.5
+  },
+  "joint_5_negative_button": 4,
+  "joint_5_positive_button": 5,
+  "gripper_close_button": 0,
+  "gripper_open_button": 1,
+  "resume_button": 7,
+  "abort_button": 6,
+  "deadzone": 0.12,
+  "curve": 2.0,
+  "minimum_speed_scale": 0.25,
+  "gripper_close_sign": 1.0
+}

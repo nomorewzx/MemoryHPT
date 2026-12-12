@@ -1,0 +1,73 @@
+_target_: egomimic.pl_utils.pl_data_utils.MultiDataModuleWrapper
+
+train_datasets:
+  so100_singlearm:
+    _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
+    resolver:
+      _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
+      folder_path: ${oc.env:PINGTI_TARGET_CONDITION_TRAIN_ZARR_ROOT}
+      key_map:
+        _target_: egomimic.rldb.zarr.target_condition.TargetConditionedSo100SingleArm.get_keymap
+        mode: joint_load_dual_camera
+        history_horizon: 8
+        history_stride: 1
+        history_modalities:
+          - camera
+        include_action_history: false
+      transform_list:
+        _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_transform_list
+        mode: joint_load_dual_camera
+        chunk_length: 100
+        relative_joint_actions: true
+        include_action_history: false
+    filters:
+      _target_: egomimic.rldb.filters.DatasetFilter
+      filter_lambdas:
+        - "lambda row: row.get('embodiment') == 'so100_singlearm'"
+    mode: train
+    valid_ratio: 0.0
+    frame_sampler:
+      _target_: egomimic.rldb.zarr.target_condition.TargetConditionOversampler
+      target_fraction: 0.5
+      seed: 42
+
+valid_datasets:
+  so100_singlearm:
+    _target_: egomimic.rldb.zarr.zarr_dataset_multi.MultiDataset._from_resolver
+    resolver:
+      _target_: egomimic.rldb.zarr.zarr_dataset_multi.LocalEpisodeResolver
+      folder_path: ${oc.env:PINGTI_TARGET_CONDITION_VALID_ZARR_ROOT}
+      key_map:
+        _target_: egomimic.rldb.zarr.target_condition.TargetConditionedSo100SingleArm.get_keymap
+        mode: joint_load_dual_camera
+        history_horizon: 8
+        history_stride: 1
+        history_modalities:
+          - camera
+        include_action_history: false
+      transform_list:
+        _target_: egomimic.rldb.embodiment.so100.So100SingleArm.get_transform_list
+        mode: joint_load_dual_camera
+        chunk_length: 100
+        relative_joint_actions: true
+        include_action_history: false
+    filters:
+      _target_: egomimic.rldb.filters.DatasetFilter
+      filter_lambdas:
+        - "lambda row: row.get('embodiment') == 'so100_singlearm'"
+    mode: valid
+    valid_ratio: 1.0
+
+train_dataloader_params:
+  so100_singlearm:
+    batch_size: 4
+    num_workers: 8
+    persistent_workers: true
+    pin_memory: true
+
+valid_dataloader_params:
+  so100_singlearm:
+    batch_size: 4
+    num_workers: 0
+    persistent_workers: false
+    pin_memory: false

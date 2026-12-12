@@ -33,6 +33,7 @@ class So100SingleArm(Embodiment):
         chunk_length: int | None = None,
         stride: int | None = None,
         include_action_history: bool = False,
+        relative_joint_actions: bool = False,
     ) -> list[Transform]:
         if mode not in {
             "camera_frame_ypr",
@@ -64,8 +65,14 @@ class So100SingleArm(Embodiment):
                 history_action_raw_key=(
                     "history_cmd_joint_pos" if include_action_history else None
                 ),
+                relative_joint_actions=relative_joint_actions,
                 chunk_length=chunk_length or cls.ACTION_CHUNK_LENGTH,
                 stride=stride or cls.ACTION_STRIDE,
+            )
+
+        if relative_joint_actions:
+            raise ValueError(
+                "relative_joint_actions is only supported for joint-space modes"
             )
 
         obs_raw_key = (
